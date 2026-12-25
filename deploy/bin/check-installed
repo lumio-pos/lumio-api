@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# As root. Prints one "differs:" line for each file of the running release under /opt/lumio/deploy
+# whose installed copy is missing or different, and changes nothing. It exits 0 also when files
+# differ, so the caller decides. The pairs are the installs of first-time steps 6, 7, 9 and 11 in
+# docs/runbook.md, and the runbook's "Deploy" says what to do with a line.
+set -euo pipefail
+
+src=/opt/lumio/deploy
+
+[[ $EUID -eq 0 ]] || {
+	echo "check-installed: run as root" >&2
+	exit 1
+}
+shopt -s nullglob
+
+# $1 is the path under deploy/, $2 the installed copy. A missing file on either side differs.
+differs() {
+	cmp -s -- "$src/$1" "$2" || echo "differs: $2 (deploy/$1)"
+}
+
+for unit in "$src"/systemd/*.service "$src"/systemd/*.timer; do
+	differs "systemd/${unit##*/}" "/etc/systemd/system/${unit##*/}"
+done
+differs systemd/apt-daily-upgrade.timer.d/lumio.conf /etc/systemd/system/apt-daily-upgrade.timer.d/lumio.conf
+differs caddy/lumio.conf /etc/systemd/system/caddy.service.d/lumio.conf
+differs caddy/Caddyfile /etc/caddy/Caddyfile
+differs journald/zz-lumio.conf /etc/systemd/journald.conf.d/zz-lumio.conf
+differs pgbackrest/pgbackrest.conf /etc/pgbackrest/pgbackrest.conf
+differs pgbackrest/azure.conf /etc/pgbackrest/conf.d/azure.conf
+differs fail2ban/lumio.local /etc/fail2ban/jail.d/lumio.local
+differs postgresql/lumio.conf /etc/postgresql/18/main/conf.d/lumio.conf
+differs postgresql/pg_hba.conf /etc/postgresql/18/main/pg_hba.conf
+# The Firebase key is optional (first-time step 11), so its drop-in is compared only where installed.
+if [[ -e /etc/systemd/system/lumio-api.service.d/fcm.conf ]]; then
+	differs systemd/lumio-api.service.d/fcm.conf /etc/systemd/system/lumio-api.service.d/fcm.conf
+fi

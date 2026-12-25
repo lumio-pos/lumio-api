@@ -60,7 +60,7 @@ response_examples!(
 response_type!(
     DeviceProofRefused,
     ApiError::InvalidDeviceProof,
-    "The refresh token is malformed, unknown, expired, reused or of another device, or the proof does not verify with the key of the device. The causes are not told apart. A reuse with a valid proof has revoked the whole family. A proof that fails changes nothing."
+    "The refresh token is malformed, unknown, expired, over or of another device, or the proof does not verify with the key of the device. The causes are not told apart."
 );
 
 response_type!(
@@ -75,7 +75,7 @@ response_type!(
     operation_id = "refreshDeviceToken",
     tag = crate::api::DEVICES_TAG,
     summary = "Swap a refresh token for a new pair of device tokens",
-    description = "The refresh token in the body and a proof signed with the key of the device are the credential, and no cookie or bearer token is sent. A refresh token works once: it returns a new pair of the same family and ends every access token the family had before. A second use within 60 seconds returns one more pair, once only, so a response lost on the way does not end the session. A third use, or a use after the 60 seconds, is a reuse: it revokes the family, answers `E-170004` and the revocation is kept. The proof is checked first, and a refresh token that is unknown or of another device, or a proof that does not verify, answers `E-170004` and changes nothing. A reuse is only seen after a valid proof, so a stolen token without the key cannot end the session of its device. A revoked device refreshes with tokens that are good for `pushOperations` only, until its queue is drained or 7 days after the revoke. After that it gets 403 `E-170005`. A client address gets at most 300 requests in 10 minutes on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can refresh.",
+    description = "The refresh token in the body and a proof signed with the key of the device are the credential, and no cookie or bearer token is sent. A refresh returns a new pair of the same family and ends every access token the family had before. When the answer is lost, send the same refresh token again with a new proof. It gives a new pair, however late and however often, until a newer pair is used. A pair is used when its access token opens a call or its refresh token is exchanged. From then on the older refresh token is over. For 60 seconds it is only refused, because the call can be a late copy of an earlier one. After that it is a reuse: it revokes the family, answers `E-170004` and the revocation is kept. Store the new pair on the disk, flushed, before the first call with it. Send one refresh at a time: every call that got a 401 waits for it and uses its pair. The proof is checked first, and a refresh token that is unknown or of another device, or a proof that does not verify, answers `E-170004` and changes nothing. A revoked device refreshes with tokens that are good for `pushOperations` only, until its queue is drained or 7 days after the revoke, and after that it gets 403 `E-170005`. Before that any refresh token gives a new pair until it expires, and a refresh ends no earlier token. A client address gets at most 300 requests in 10 minutes on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can refresh.",
     request_body(
         content = DeviceRefresh,
         description = "The refresh token and the proof.",

@@ -175,6 +175,7 @@ async fn a_force_close_is_followed_by_what_the_till_pushes() {
     let detail = ok(&forced);
     assert_eq!(detail["shift"]["status"], "closed");
     assert_eq!(detail["shift"]["closeSource"], "back_office");
+    assert_eq!(detail["shift"]["forceCloseNote"], "The till was lost");
     assert_eq!(detail["shift"]["countedCash"], 90_000);
     assert_eq!(detail["shift"]["cashDifference"], -10_000);
     assert_eq!(detail["shift"]["closedBy"]["id"], s.ctx.staff);
@@ -203,6 +204,7 @@ async fn a_force_close_is_followed_by_what_the_till_pushes() {
     assert_eq!(flags(&reply), [["ops_after_close"]]);
     let shift = &s.shift(1).await["shift"];
     assert_eq!(shift["closeSource"], "device");
+    assert_eq!(shift["forceCloseNote"], Value::Null);
     assert_eq!(shift["countedCash"], 104_000);
     assert_eq!(shift["cashDifference"], -1_000);
     assert_eq!(shift["flags"], json!(["ops_after_close"]));
@@ -535,6 +537,165 @@ async fn an_id_held_with_other_values_is_a_clash_and_the_same_values_change_noth
     assert_eq!(s.f.count("sync_quarantine").await, 2);
 }
 
+// ---- Cash reasons --------------------------------------------------------------------------
+
+pub(crate) fn reasoned(movement: Value, reason: impl Into<Value>) -> Value {
+    with(movement, "cashMovementCreate", "reason", reason.into())
+}
+
+#[tokio::test]
+async fn a_movement_keeps_its_reason_and_the_drawer_counts_it_as_before() {
+    let mut s = shop().await;
+    let c = &s.ctx;
+    let reply = s
+        .push(&[
+            c.open(1, 1, 1_000_000),
+            reasoned(
+                c.movement(2, 1, "pay_out", 200_000, "Toko Sinar"),
+                "stock_purchase",
+            ),
+            reasoned(c.movement(3, 1, "pay_out", 50_000, "Listrik"), "expense"),
+        ])
+        .await;
+    assert_eq!(statuses(&reply), ["applied"; 3]);
+    assert_eq!(flags(&reply), [[""; 0]; 3]);
+    assert_eq!(s.shift(1).await["shift"]["expectedCash"], 750_000);
+
+    let reasons = ["stock_purchase", "expense"];
+    let movements = s.f.get(&movements_path(1001), &s.owner).await;
+    assert_eq!(column(ok(&movements), "reason"), reasons);
+    let report =
+        s.f.get(&format!("{}/report", shift_path(1001)), &s.owner)
+            .await;
+    assert_eq!(column(&ok(&report)["cashMovements"], "reason"), reasons);
+    let audited: String =
+        s.f.scalar(
+            "select string_agg(after->>'reason', ',' order by after->>'movementId')
+             from audit_event where action = 'cash_movement.create'",
+        )
+        .await;
+    assert_eq!(audited, "stock_purchase,expense");
+}
+
+#[tokio::test]
+async fn a_wrong_record_is_taken_back_by_the_opposite_one() {
+    let s = shop().await;
+    let c = &s.ctx;
+    let expense = |sequence, kind, amount| {
+        reasoned(c.movement(sequence, 1, kind, amount, "Listrik"), "expense")
+    };
+    let reply = s
+        .push(&[
+            c.open(1, 1, 1_000_000),
+            expense(2, "pay_out", 500_000),
+            expense(3, "pay_in", 500_000),
+            expense(4, "pay_out", 50_000),
+        ])
+        .await;
+    assert_eq!(statuses(&reply), ["applied"; 4]);
+    assert_eq!(flags(&reply), [[""; 0]; 4]);
+    let detail = s.shift(1).await;
+    assert_eq!(detail["cashBreakdown"]["payOuts"], 550_000);
+    assert_eq!(detail["cashBreakdown"]["payIns"], 500_000);
+    assert_eq!(detail["shift"]["expectedCash"], 950_000);
+    assert_eq!(detail["shift"]["flags"], json!([]));
+}
+
+#[tokio::test]
+async fn a_reason_the_server_does_not_know_is_stored_as_null_and_flagged() {
+    let s = shop().await;
+    let c = &s.ctx;
+    let reply = s
+        .push(&[
+            c.open(1, 1, 1_000),
+            reasoned(c.movement(2, 1, "pay_out", 300, "Parkir"), "parking"),
+            reasoned(c.movement(3, 1, "pay_out", 200, "Parkir"), 5),
+        ])
+        .await;
+    assert_eq!(statuses(&reply), ["applied"; 3]);
+    let flagged = vec!["value_out_of_range"];
+    assert_eq!(flags(&reply), [vec![], flagged.clone(), flagged]);
+    let movements = s.f.get(&movements_path(1001), &s.owner).await;
+    assert_eq!(ok(&movements)[0]["reason"], Value::Null);
+    assert_eq!(ok(&movements)[1]["reason"], Value::Null);
+    let shift = &s.shift(1).await["shift"];
+    assert_eq!(shift["expectedCash"], 500);
+    assert_eq!(shift["flags"], json!(["value_out_of_range"]));
+}
+
+#[tokio::test]
+async fn every_reason_of_the_list_is_stored() {
+    let s = shop().await;
+    let c = &s.ctx;
+    let reasons = [
+        "stock_purchase",
+        "expense",
+        "bank_deposit",
+        "owner_withdrawal",
+        "float_added",
+        "cash_withdrawal",
+        "other",
+    ];
+    let mut ops = vec![c.open(1, 1, 1_000)];
+    for (sequence, reason) in (2..).zip(reasons) {
+        ops.push(reasoned(
+            c.movement(sequence, 1, "pay_in", 100, "Kas"),
+            reason,
+        ));
+    }
+    let reply = s.push(&ops).await;
+    assert_eq!(statuses(&reply), ["applied"; 8]);
+    assert_eq!(flags(&reply), [[""; 0]; 8]);
+    let movements = s.f.get(&movements_path(1001), &s.owner).await;
+    assert_eq!(column(ok(&movements), "reason"), reasons);
+}
+
+#[tokio::test]
+async fn a_till_that_sends_no_reason_works_as_before() {
+    let s = shop().await;
+    let c = &s.ctx;
+    let reply = s
+        .push(&[
+            c.open(1, 1, 1_000),
+            c.movement(2, 1, "pay_out", 300, "Parkir"),
+            reasoned(c.movement(3, 1, "pay_out", 200, "Parkir"), Value::Null),
+        ])
+        .await;
+    assert_eq!(statuses(&reply), ["applied"; 3]);
+    assert_eq!(flags(&reply), [[""; 0]; 3]);
+    let movements = s.f.get(&movements_path(1001), &s.owner).await;
+    assert_eq!(ok(&movements)[0]["reason"], Value::Null);
+    assert_eq!(ok(&movements)[1]["reason"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_repeat_with_another_reason_keeps_the_first() {
+    let mut s = shop().await;
+    let c = &s.ctx;
+    let again = |sequence| {
+        with(
+            c.movement(sequence, 1, "pay_out", 50_000, "Listrik"),
+            "cashMovementCreate",
+            "movementId",
+            json!(id(2002)),
+        )
+    };
+    let reply = s
+        .push(&[
+            c.open(1, 1, 100_000),
+            reasoned(again(2), "expense"),
+            reasoned(again(3), "other"),
+            again(4),
+        ])
+        .await;
+    assert_eq!(statuses(&reply), ["applied"; 4]);
+    assert_eq!(flags(&reply), [[""; 0]; 4]);
+    let movements = s.f.get(&movements_path(1001), &s.owner).await;
+    assert_eq!(column(ok(&movements), "reason"), ["expense"]);
+    assert_eq!(s.f.audit_entries("cash_movement.create").await, 1);
+    assert_eq!(s.shift(1).await["shift"]["expectedCash"], 50_000);
+}
+
 // ---- Reads and the force close -------------------------------------------------------------
 
 #[tokio::test]
@@ -637,7 +798,7 @@ impl Shop {
                                     opened_by, opening_float)
                  select d.tenant_id, ('0196a3f0-7b3c-7d2e-9c1a-' || lpad(n::text, 12, '0'))::uuid,
                         d.outlet_id, d.id, date '2026-12-01' + n,
-                        timestamptz '2026-12-01 10:00+00' + least(n, 4) * interval '1 minute',
+                        timestamptz '2026-12-01 10:00+00' + least(n, 4) * interval '1 day',
                         (select id from staff limit 1), 0
                  from device d, generate_series(1, 5) n where d.id = '{device}'"
             ))
@@ -753,6 +914,34 @@ async fn shifts_page_by_keyset_in_both_directions_and_filter() {
         )
         .await;
     ok(&first);
+}
+
+#[tokio::test]
+async fn shifts_filter_by_a_cash_difference() {
+    let mut s = shop().await;
+    s.add_five_shifts().await;
+    // Shift 1 counts 500 too much and shift 2 is exact. Shift 3 was closed without a count, and
+    // shifts 4 and 5 are open.
+    s.f.run(&format!(
+        "update shift set counted_cash = 500 where id = '{}'",
+        id(1)
+    ))
+    .await;
+    s.f.run(&format!(
+        "update shift set counted_cash = null where id = '{}'",
+        id(3)
+    ))
+    .await;
+    s.f.run(
+        "update shift set status = 'closed', closed_at = opened_at + interval '1 hour',
+             close_received_at = now(), closed_by = opened_by, close_source = 'device'
+         where id = '0196a3f0-7b3c-7d2e-9c1a-000000000003'",
+    )
+    .await;
+
+    assert_eq!(pages(&s, "hasCashDifference=true").await, [id(1)]);
+    assert_eq!(pages(&s, "hasCashDifference=false").await, [id(2)]);
+    assert_eq!(pages(&s, "sort=openedAt").await.len(), 5);
 }
 
 #[tokio::test]

@@ -28,13 +28,13 @@ use crate::{
         },
         fields::{display_text, path_uuid},
         json::ApiJson,
-        paging::Paging,
-        principal::Principal,
+        paging::{Paging, sort_key},
+        principal::{AnyPrincipal, Principal},
         query::ApiQuery,
         read_only::ensure_writable,
         subscription::utc_text,
     },
-    audit::{Actor, Changes},
+    audit::Changes,
     db::{Database, TenantTx, entity::device},
     identity::Session,
     permission::Permission,
@@ -181,7 +181,7 @@ fn sort_order(raw: Option<&str>) -> Result<(device::Column, Order), Response> {
     summary = "List the cashier devices the user can see",
     description = "Returns one page of the devices of the outlets the user works in, and `meta.total` counts only those. It needs `devices.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. `state` is the state a device has at the time of the call, and it filters before the page is cut. The order is `sort`, then `id`.",
     params(DeviceListQuery),
-    security(("session" = [])),
+    security(("session" = []), ("bearer" = [])),
     responses(
         (status = OK, description = "A page of devices.", body = DeviceListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
@@ -192,7 +192,7 @@ fn sort_order(raw: Option<&str>) -> Result<(device::Column, Order), Response> {
     ),
 )]
 pub(in crate::api) async fn list_devices(
-    principal: Principal,
+    principal: AnyPrincipal,
     State(database): State<Database>,
     query: Result<ApiQuery<DeviceListQuery>, Response>,
 ) -> Result<Json<DeviceListBody>, Response> {
@@ -219,7 +219,7 @@ pub(in crate::api) async fn list_devices(
         select = select.filter(state.holds(now));
     }
     let select = select
-        .order_by(column, order)
+        .order_by(sort_key(column), order)
         .order_by_asc(device::Column::Id);
 
     let tx = TenantTx::begin(&database, session.tenant_id)
@@ -239,7 +239,7 @@ pub(in crate::api) async fn list_devices(
     summary = "Get a cashier device",
     description = "Returns one device, revoked or not. It needs `devices.view`. A device that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-170001`.",
     params(("deviceId" = String, Path, format = "uuid", description = "The device.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10")),
-    security(("session" = [])),
+    security(("session" = []), ("bearer" = [])),
     responses(
         (status = OK, description = "The device.", body = DeviceBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
@@ -251,7 +251,7 @@ pub(in crate::api) async fn list_devices(
     ),
 )]
 pub(in crate::api) async fn get_device(
-    principal: Principal,
+    principal: AnyPrincipal,
     State(database): State<Database>,
     Path(device_id): Path<String>,
 ) -> Result<Json<DeviceBody>, Response> {
@@ -318,13 +318,7 @@ pub(in crate::api) async fn update_device(
         active.name = Set(name);
         row = active.update(&tx).await.map_err(database_error)?;
         changes
-            .write(
-                &tx,
-                Actor::Staff(session.staff_id),
-                "device.update",
-                "device",
-                device_id,
-            )
+            .write(&tx, session.actor(), "device.update", "device", device_id)
             .await
             .map_err(database_error)?;
     }
@@ -338,7 +332,7 @@ pub(in crate::api) async fn update_device(
     operation_id = "revokeDevice",
     tag = crate::api::DEVICES_TAG,
     summary = "Revoke a cashier device",
-    description = "Revokes a device at once, for a till that is lost or retired. It needs `devices.manage`. A revoked device gets 403 `E-170005` on every route except `pushOperations`, and no enrolment code can enrol it again. Its credential is kept, so it can push the operations it has not sent and then wipe itself. Its live enrolment codes end in the same transaction. Its letter is free for a later enrolment, and its outlet can be archived. A device that is revoked already is returned as it is, with the first `revokedAt`, so a repeat is safe, and only the first revoke is recorded, as `device.revoke`. A device that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-170001`. It works when the tenant is `read_only`, because it only removes access.",
+    description = "Revokes a device at once, for a till that is lost or retired. It needs `devices.manage`. A revoked device gets 403 `E-170005` on every route except `pushOperations` and `refreshDeviceToken`, and no enrolment code can enrol it again. Its credential is kept, so it can push the operations it has not sent and then wipe itself. Do not revoke a till that is only signed out (`E-170004`): it cannot push any more, and after the revoke no code can enrol it again, so its unsent sales could never be booked. Make an enrolment code for that device instead. Its live enrolment codes end in the same transaction. Its letter is free for a later enrolment, and its outlet can be archived. A device that is revoked already is returned as it is, with the first `revokedAt`, so a repeat is safe, and only the first revoke is recorded, as `device.revoke`. A device that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-170001`. It works when the tenant is `read_only`, because it only removes access.",
     params(("deviceId" = String, Path, format = "uuid", description = "The device.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10")),
     security(("session" = [], "csrf" = [])),
     responses(
@@ -358,18 +352,18 @@ pub(in crate::api) async fn revoke_device(
 ) -> Result<Json<DeviceBody>, Response> {
     principal.require(Permission::DevicesManage)?;
     let device_id = path_uuid(&device_id, "deviceId")?;
-    let session = &principal.session;
     let now = TimeDateTimeWithTimeZone::now_utc();
 
     // No `ensure_writable`: a lapsed tenant may still cut a till off (`docs/contract/conventions.md`,
     // "Read-only tenant").
-    let tx = TenantTx::begin(&database, session.tenant_id)
-        .await
-        .map_err(database_error)?;
-    let mut row = find(&tx, session, device_id, true).await?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::DevicesManage, None)
+        .await?;
+    let mut row = find(&tx, &session, device_id, true).await?;
     if row.revoked_at.is_none() {
         row = device::Entity::update_many()
-            .col_expr(device::Column::RevokedAt, Expr::current_timestamp())
+            // Read under the row lock, so a push that held it has a `last_sync_at` before the revoke.
+            .col_expr(device::Column::RevokedAt, Expr::cust("clock_timestamp()"))
             .filter(device::Column::Id.eq(device_id))
             .exec_with_returning(&tx)
             .await
@@ -384,13 +378,7 @@ pub(in crate::api) async fn revoke_device(
         let mut changes = Changes::default();
         changes.record("revokedAt", Value::Null, row.revoked_at.map(utc_text));
         changes
-            .write(
-                &tx,
-                Actor::Staff(session.staff_id),
-                "device.revoke",
-                "device",
-                device_id,
-            )
+            .write(&tx, session.actor(), "device.revoke", "device", device_id)
             .await
             .map_err(database_error)?;
     }

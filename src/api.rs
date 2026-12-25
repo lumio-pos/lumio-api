@@ -17,6 +17,7 @@ mod devices;
 mod discounts;
 mod envelope;
 mod error;
+mod expenses;
 mod fields;
 mod health;
 mod item_photos;
@@ -29,6 +30,7 @@ mod outlets;
 mod owner_dashboard;
 mod paging;
 mod password;
+mod platform;
 mod principal;
 mod printers;
 mod push_tokens;
@@ -52,22 +54,24 @@ mod tenant;
 mod tenders;
 mod till_close;
 
-use std::any::Any;
+use std::{any::Any, time::Duration};
 
 use axum::{
     Router,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{DefaultBodyLimit, FromRef, MatchedPath, Request, State},
-    http::{HeaderName, HeaderValue, header},
+    http::{HeaderName, HeaderValue, StatusCode, header},
     middleware,
     response::{self, IntoResponse},
 };
+use tokio_stream::StreamExt;
 use tower::ServiceBuilder;
 use tower_http::{
     catch_panic::CatchPanicLayer,
+    classify::ServerErrorsFailureClass,
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
     set_header::SetResponseHeaderLayer,
-    trace::{DefaultOnResponse, TraceLayer},
+    trace::{DefaultOnFailure, DefaultOnResponse, OnFailure, TraceLayer},
 };
 use tracing::{Level, Span};
 use utoipa::openapi::{
@@ -92,13 +96,15 @@ use crate::{
     mail::{MailTransport, Mailer},
     permission,
     photos::{PhotoStorage, PhotoUrls},
+    platform::Console,
     push::{PushAlertPayload, PushAlertType},
+    turnstile::Turnstile,
 };
-use error::ApiError;
+use error::{ApiError, RateLimited};
 pub(crate) use item_photos::{PhotoOutcome, finish_photo};
 pub use json::ApiJson;
 use rate_limit::RateLimiter;
-pub(crate) use subscription::deletion_due;
+pub(crate) use subscription::{deletion_due, utc_text};
 
 const AUDIT_TAG: &str = "audit";
 const AUTH_TAG: &str = "auth";
@@ -108,11 +114,13 @@ const CATALOGUE_TAG: &str = "catalogue";
 const CLIENT_REPORTS_TAG: &str = "client-reports";
 const DEVICES_TAG: &str = "devices";
 const DISCOUNTS_TAG: &str = "discounts";
+const EXPENSES_TAG: &str = "expenses";
 const HEALTH_TAG: &str = "health";
 const INVITATIONS_TAG: &str = "invitations";
 const META_TAG: &str = "meta";
 const OUTLETS_TAG: &str = "outlets";
 const OWNER_DASHBOARD_TAG: &str = "owner-dashboard";
+const PLATFORM_TAG: &str = "platform";
 const PRINTERS_TAG: &str = "printers";
 const PUSH_TOKENS_TAG: &str = "push-tokens";
 const RECEIPT_SETTINGS_TAG: &str = "receipt-settings";
@@ -132,6 +140,13 @@ const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const MAX_REQUEST_ID_LEN: usize = 64;
 const REQUEST_ID_COMPONENT: &str = "RequestId";
 const CACHE_CONTROL_COMPONENT: &str = "CacheControl";
+/// Most bytes of a request body. The largest valid JSON body but that of `pushOperations` is an
+/// import of 500 items of about 212 KiB in plain ASCII. Push, photos and browser errors set their
+/// own limit.
+const BODY_LIMIT: usize = 256 * 1024;
+/// The same for a route that answers without a credential: a client with no account can hold as
+/// many of those bodies open as it can open connections.
+const PUBLIC_BODY_LIMIT: usize = 16 * 1024;
 
 #[derive(Clone)]
 struct OpenApiDocument(Bytes);
@@ -142,13 +157,16 @@ struct AppState {
     database: Database,
     identity: Identity,
     mailer: Mailer,
+    turnstile: Option<Turnstile>,
     limiter: RateLimiter,
     min_versions: MinVersions,
     push_budget: sync::budget::PushBudget,
     export_budget: reports::ExportBudget,
+    upload_room: item_photos::UploadRoom,
     photos: Option<PhotoStorage>,
     hub: owner_dashboard::Hub,
     billing: BillingConfig,
+    console: Option<Console>,
 }
 
 impl FromRef<AppState> for OpenApiDocument {
@@ -172,6 +190,12 @@ impl FromRef<AppState> for Identity {
 impl FromRef<AppState> for Mailer {
     fn from_ref(state: &AppState) -> Self {
         state.mailer.clone()
+    }
+}
+
+impl FromRef<AppState> for Option<Turnstile> {
+    fn from_ref(state: &AppState) -> Self {
+        state.turnstile.clone()
     }
 }
 
@@ -199,6 +223,12 @@ impl FromRef<AppState> for reports::ExportBudget {
     }
 }
 
+impl FromRef<AppState> for item_photos::UploadRoom {
+    fn from_ref(state: &AppState) -> Self {
+        state.upload_room.clone()
+    }
+}
+
 impl FromRef<AppState> for owner_dashboard::Hub {
     fn from_ref(state: &AppState) -> Self {
         state.hub.clone()
@@ -223,42 +253,63 @@ impl FromRef<AppState> for Option<PhotoUrls> {
     }
 }
 
-pub fn app(
-    database: Database,
-    web_origin: WebOrigin,
-    mail: MailTransport,
-    pin_iterations: PinIterations,
-    min_versions: MinVersions,
-    photos: Option<PhotoStorage>,
-    billing: BillingConfig,
-) -> Router {
+impl FromRef<AppState> for Option<Console> {
+    fn from_ref(state: &AppState) -> Self {
+        state.console.clone()
+    }
+}
+
+/// What the API is made of.
+pub struct AppParts {
+    pub database: Database,
+    pub web_origin: WebOrigin,
+    pub mail: MailTransport,
+    /// None: `startRegistration` checks no Turnstile token.
+    pub turnstile: Option<Turnstile>,
+    pub pin_iterations: PinIterations,
+    pub min_versions: MinVersions,
+    pub photos: Option<PhotoStorage>,
+    pub billing: BillingConfig,
+    /// None switches the console of Lumio staff off: every path under `/platform` answers 404.
+    pub console: Option<Console>,
+}
+
+pub fn app(parts: AppParts) -> Router {
     let (router, openapi) = api_router().split_for_parts();
     let limiter = RateLimiter::new();
+    let origins = origin::Origins {
+        web: parts.web_origin.clone(),
+        console: parts.console.as_ref().map(|console| console.origin.clone()),
+    };
     with_middleware(
         router
             .method_not_allowed_fallback(|| async { ApiError::MethodNotAllowed })
             .fallback(|| async { ApiError::NotFound })
             .with_state(AppState {
                 openapi: OpenApiDocument(Bytes::from(to_json(&openapi))),
-                identity: Identity::new(database.clone(), pin_iterations),
-                database,
-                mailer: Mailer::new(mail, web_origin.clone()),
+                identity: Identity::new(parts.database.clone(), parts.pin_iterations),
+                database: parts.database,
+                mailer: Mailer::new(parts.mail, parts.web_origin),
+                turnstile: parts.turnstile,
                 limiter: limiter.clone(),
-                min_versions,
+                min_versions: parts.min_versions,
                 push_budget: sync::budget::PushBudget::new(),
                 export_budget: reports::ExportBudget::new(),
-                photos,
+                upload_room: item_photos::UploadRoom::new(),
+                photos: parts.photos,
                 hub: owner_dashboard::Hub::new(),
-                billing,
+                billing: parts.billing,
+                console: parts.console,
             })
             // Added before the origin check, so it runs after it: a cross-site request from a
-            // browser is refused without spending the budget of the address it comes from.
+            // browser is refused without spending the budget of the address it comes from. The origin
+            // check passes every GET, so the budget of the OpenAPI document has a table of its own.
             .layer(middleware::from_fn_with_state(
                 limiter,
                 rate_limit::limit_clients,
             ))
             .layer(middleware::from_fn_with_state(
-                web_origin,
+                origins,
                 origin::refuse_cross_site,
             )),
     )
@@ -278,12 +329,26 @@ fn with_middleware(router: Router) -> Router {
             .layer(
                 TraceLayer::new_for_http()
                     .make_span_with(request_span)
-                    .on_response(DefaultOnResponse::new().level(Level::INFO)),
+                    .on_response(DefaultOnResponse::new().level(Level::INFO))
+                    .on_failure(log_failure),
             )
             .layer(PropagateRequestIdLayer::x_request_id())
+            .layer(middleware::map_request(copy_body_pieces))
             // Innermost, so the 500 still gets the request id and the request log.
             .layer(CatchPanicLayer::custom(internal_error)),
     )
+}
+
+// Hyper reads into a buffer of 8 KiB, and a piece of a body keeps that buffer until the whole body
+// is read, so a body that comes a byte at a time took about 4 KiB of memory for each byte. With a
+// copy of each piece the buffer is free for the next read.
+async fn copy_body_pieces(request: Request) -> Request {
+    request.map(|body| {
+        Body::from_stream(
+            body.into_data_stream()
+                .map(|piece| piece.map(|bytes| Bytes::copy_from_slice(&bytes))),
+        )
+    })
 }
 
 // Without this a panic drops the connection with no response, no body and no request id.
@@ -303,15 +368,10 @@ pub fn openapi_json() -> String {
 
 fn api_router() -> OpenApiRouter<AppState> {
     let mut router = OpenApiRouter::with_openapi(base_document())
-        .routes(routes!(auth::start_registration))
-        .routes(routes!(auth::confirm_registration))
-        .routes(routes!(auth::create_session))
+        .merge(public_router())
+        .merge(platform::router())
         .routes(routes!(auth::get_session))
         .routes(routes!(auth::delete_session))
-        .routes(routes!(app_session::create_app_session))
-        .routes(routes!(app_session::refresh_app_session))
-        .routes(routes!(password::request_password_reset))
-        .routes(routes!(password::confirm_password_reset))
         .routes(routes!(password::change_password))
         .routes(routes!(subscription::get_subscription_status))
         .routes(routes!(
@@ -359,6 +419,7 @@ fn api_router() -> OpenApiRouter<AppState> {
         ))
         .routes(routes!(items::list_items, items::create_item))
         .routes(routes!(items::get_item, items::update_item))
+        .routes(routes!(items::import::import_items))
         // The limit sits on the path, and a DELETE has no body to limit.
         .routes(
             routes!(
@@ -403,7 +464,6 @@ fn api_router() -> OpenApiRouter<AppState> {
             staff::invitations::list_invitations,
             staff::invitations::create_invitation
         ))
-        .routes(routes!(staff::invitations::accept_invitation))
         .routes(routes!(staff::invitations::cancel_invitation))
         .routes(routes!(devices::enrolment_code::create_enrolment_code))
         .routes(routes!(devices::manage::list_devices))
@@ -420,8 +480,6 @@ fn api_router() -> OpenApiRouter<AppState> {
             printers::update_device_printer,
             printers::delete_device_printer
         ))
-        .routes(routes!(devices::enrol::enrol_device))
-        .routes(routes!(devices::refresh::refresh_device_token))
         .routes(routes!(sync::pull::pull_changes))
         .routes(
             routes!(sync::push::push_operations)
@@ -439,7 +497,13 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(shifts::report::get_shift_report))
         .routes(routes!(reports::get_sales_summary_report))
         .routes(routes!(reports::list_item_sales_report))
+        .routes(routes!(reports::list_item_sales_totals))
         .routes(routes!(reports::export_report))
+        .routes(routes!(reports::cash::get_cash_summary_report))
+        .routes(routes!(reports::cash::list_cash_movement_report))
+        .routes(routes!(reports::profit::get_profit_report))
+        .routes(routes!(expenses::list_expenses, expenses::create_expense))
+        .routes(routes!(expenses::delete_expense))
         .routes(routes!(owner_dashboard::get_owner_dashboard))
         .routes(routes!(owner_dashboard::stream::stream_owner_dashboard))
         .routes(routes!(
@@ -470,9 +534,27 @@ fn api_router() -> OpenApiRouter<AppState> {
         )
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
-        .routes(routes!(openapi_document));
+        .routes(routes!(openapi_document))
+        // A route with a limit of its own runs that layer after this one, so its own holds.
+        .layer(DefaultBodyLimit::max(BODY_LIMIT));
     document_common_headers(router.get_openapi_mut());
     router
+}
+
+// The routes that read a body before they know who sends it, but `createBrowserError`.
+fn public_router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(auth::start_registration))
+        .routes(routes!(auth::confirm_registration))
+        .routes(routes!(auth::create_session))
+        .routes(routes!(app_session::create_app_session))
+        .routes(routes!(app_session::refresh_app_session))
+        .routes(routes!(password::request_password_reset))
+        .routes(routes!(password::confirm_password_reset))
+        .routes(routes!(staff::invitations::accept_invitation))
+        .routes(routes!(devices::enrol::enrol_device))
+        .routes(routes!(devices::refresh::refresh_device_token))
+        .layer(DefaultBodyLimit::max(PUBLIC_BODY_LIMIT))
 }
 
 fn base_document() -> OpenApi {
@@ -482,7 +564,7 @@ fn base_document() -> OpenApi {
                 .title("Lumio API")
                 .version(env!("CARGO_PKG_VERSION"))
                 .description(Some(
-                    "HTTP API of Lumio, a multi-tenant cloud point of sale. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
+                    "HTTP API of Lumio, a multi-tenant cloud point of sale. A PUT replaces the whole record and the last one wins, so a form that stayed open undoes what someone else changed since. A client reads the record again right before it saves and asks the user when it differs from what the form was opened with. A cashier device that sends a change from the time it was offline reads the record again too, decides for each field which change is the last one, and tells the staff member where there were two. `updatedAt` does not show every change. A later release can add a field to a response or a value to an enum of a response, such as a permission, a flag or an error code. A client ignores a field it does not know, reads an unknown value as unknown, and never refuses the response for it. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. The paths under `/platform` are for the console of Lumio staff. On any host but the one of the console, and while the console is off, they get the `NotFound` response before every other check. Their `Origin` has to be the console in place of the web back office, and is checked on every method, as is `Sec-Fetch-Site`. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
                 )),
         )
         .tags(Some([
@@ -504,7 +586,7 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(CATALOGUE_TAG)
-                .description(Some("The categories and items a tenant sells: a name, a price, a unit, a barcode, whether PBJT applies and the outlets where an item is not sold. Also the modifier groups with their options that a cashier picks from, and the versioned recipes that say which ingredients an item uses. A manager edits them in the back office, and the tills get them in their pull."))
+                .description(Some("The categories and items a tenant sells: a name, a price, a unit, a barcode, whether PBJT applies and the outlets where an item is not sold. Also the modifier groups with their options that a cashier picks from, and the versioned recipes that say which ingredients an item uses. A manager edits them in the back office or on a cashier device that is online, and the tills get them in their pull."))
                 .build(),
             TagBuilder::new()
                 .name(CLIENT_REPORTS_TAG)
@@ -516,7 +598,11 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(DISCOUNTS_TAG)
-                .description(Some("The preset discounts a manager makes, as a percent or an amount of rupiah, for a line or a whole order. A cashier picks one when selling, and the tills get the ones that are on in their pull."))
+                .description(Some("The preset discounts a manager makes: a percent or an amount of rupiah, for a line or a whole order, which a cashier picks when selling, and offers such as buy 2 get 1 free, which the till gives by itself. The tills get the ones that are on in their pull."))
+                .build(),
+            TagBuilder::new()
+                .name(EXPENSES_TAG)
+                .description(Some("The costs of the shop that were not paid from the drawer, such as rent and wages sent by transfer, which the back office enters with a date, a kind and an amount. A cost is deleted and entered again, never edited. No accounts, debts or balances."))
                 .build(),
             TagBuilder::new()
                 .name(INVITATIONS_TAG)
@@ -529,6 +615,10 @@ fn base_document() -> OpenApi {
             TagBuilder::new()
                 .name(OWNER_DASHBOARD_TAG)
                 .description(Some("The live sales of the owner app: the sales and refunds of today at each outlet and at all of them, as one read and as a stream of server-sent events that sends the figures again when a sale or a refund is stored. Only the owner app calls them."))
+                .build(),
+            TagBuilder::new()
+                .name(PLATFORM_TAG)
+                .description(Some("The console of Lumio staff: the session of a staff member, and the log of what staff did. Its paths exist on the host of the console only. No credential of a tenant opens them, and the session of the console opens no other path."))
                 .build(),
             TagBuilder::new()
                 .name(PRINTERS_TAG)
@@ -544,11 +634,11 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(REFUNDS_TAG)
-                .description(Some("The refunds of sales: a manager pays back part or all of a sale by any tender the outlet accepts, each line going back to stock or being written off as waste, and the cash leaving an open shift. A refund is never edited or deleted."))
+                .description(Some("The refunds of sales: a manager pays back part or all of a sale by any tender the outlet accepts, each line going back to stock or being written off as waste, and the cash leaving an open shift. A cashier device refunds too, and pushes the refunds it made offline with `pushOperations`. A refund is never edited or deleted."))
                 .build(),
             TagBuilder::new()
                 .name(REPORTS_TAG)
-                .description(Some("The sales reports of the back office: the sales summary per outlet and business date, what each item sold, and the CSV export of both. A range covers at most 93 days."))
+                .description(Some("The reports of the back office, some of which a cashier device reads too: the sales summary per outlet and business date, what each item sold, and their CSV export, with a list of every sale and refund line. Also the cash records of the tills and the net profit, which have no CSV. A range covers at most 93 days."))
                 .build(),
             TagBuilder::new()
                 .name(ROLES_TAG)
@@ -568,7 +658,7 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(STOCK_TAG)
-                .description(Some("The stock of each item in each outlet and the ledger of every change to it: goods received, adjustments, waste and counts written in the back office, the levels with their average cost and low-stock thresholds, and the list of items that are low or negative. A sale takes stock out when the server applies it."))
+                .description(Some("The stock of each item in each outlet and the ledger of every change to it: goods received, adjustments, waste and counts written in the back office or by a staff member on a cashier device, the levels with their average cost and low-stock thresholds, and the list of items that are low or negative. A sale takes stock out when the server applies it."))
                 .build(),
             TagBuilder::new()
                 .name(SYNC_TAG)
@@ -605,8 +695,12 @@ fn base_document() -> OpenApi {
                 .schema_from::<bill_settings::OutletBillSettings>()
                 .schema_from::<tenders::Tender>()
                 .schema_from::<discounts::Discount>()
+                .schema_from::<expenses::Expense>()
                 .schema_from::<categories::Category>()
                 .schema_from::<items::Item>()
+                .schema_from::<items::import::ItemImportRow>()
+                .schema_from::<items::import::ItemImportOutcome>()
+                .schema_from::<items::import::ItemImportRowOutcome>()
                 .schema_from::<item_photos::ItemPhoto>()
                 .schema_from::<item_photos::PhotoThumbnail>()
                 .schema_from::<item_photos::ItemPhotoFile>()
@@ -630,6 +724,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<sales::SaleFlag>()
                 .schema_from::<refunds::RefundSummary>()
                 .schema_from::<refunds::RefundReason>()
+                .schema_from::<refunds::RefundFlag>()
                 .schema_from::<refunds::StockAction>()
                 .schema_from::<refunds::Refund>()
                 .schema_from::<refunds::RefundLine>()
@@ -647,7 +742,14 @@ fn base_document() -> OpenApi {
                 .schema_from::<reports::SalesSummaryRow>()
                 .schema_from::<reports::SalesSummaryReport>()
                 .schema_from::<reports::ItemSalesRow>()
+                .schema_from::<reports::ItemSalesTotal>()
                 .schema_from::<reports::ReportKind>()
+                .schema_from::<reports::cash::CashSummaryRow>()
+                .schema_from::<reports::cash::CashSummaryReport>()
+                .schema_from::<reports::cash::CashMovementReportRow>()
+                .schema_from::<reports::profit::ProfitTotals>()
+                .schema_from::<reports::profit::ProfitRow>()
+                .schema_from::<reports::profit::ProfitReport>()
                 .schema_from::<owner_dashboard::OwnerDashboardOutlet>()
                 .schema_from::<owner_dashboard::OwnerDashboard>()
                 .schema_from::<owner_dashboard::OwnerDashboardEventName>()
@@ -662,6 +764,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<till_close::payments::DayCloseTenderPayment>()
                 .schema_from::<till_close::payments::DayCloseTenderPaymentKind>()
                 .schema_from::<shifts::CashMovement>()
+                .schema_from::<shifts::CashMovementReason>()
                 .schema_from::<stock::StockMovement>()
                 .schema_from::<stock::StockReason>()
                 .schema_from::<stock::writes::StockReceiptLineCreate>()
@@ -695,6 +798,9 @@ fn base_document() -> OpenApi {
                 .schema_from::<sync::DeviceItem>()
                 .schema_from::<sync::DeviceModifierGroup>()
                 .schema_from::<sync::DeviceModifier>()
+                .schema_from::<sync::DeviceIngredient>()
+                .schema_from::<sync::DeviceSaleRefund>()
+                .schema_from::<sync::DeviceSaleRefundLine>()
                 .schema_from::<sync::SyncPullChange>()
                 .schema_from::<sync::SyncPullResult>()
                 .schema_from::<sync::SyncOperationType>()
@@ -707,6 +813,8 @@ fn base_document() -> OpenApi {
                 .schema_from::<sync::SaleLineDiscount>()
                 .schema_from::<sync::SaleTax>()
                 .schema_from::<sync::SaleTender>()
+                .schema_from::<sync::RefundCreatePayload>()
+                .schema_from::<sync::RefundCreatePayloadLine>()
                 .schema_from::<sync::ShiftOpenPayload>()
                 .schema_from::<sync::ShiftClosePayload>()
                 .schema_from::<sync::CashMovementCreatePayload>()
@@ -725,10 +833,17 @@ fn base_document() -> OpenApi {
                     ))),
                 )
                 .security_scheme(
+                    "platformSession",
+                    SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                        "__Host-lumio_console",
+                        "The session cookie of the console of Lumio staff. It holds an opaque token of 64 lowercase hex characters. Only the paths under `/platform` read it.",
+                    ))),
+                )
+                .security_scheme(
                     "csrf",
                     SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
                         "x-csrf-token",
-                        "The `csrfToken` of the session. Required with `session` on every POST, PUT, PATCH and DELETE request.",
+                        "The `csrfToken` of the `Session`, or of the `PlatformSession` on a path under `/platform`. Required with `session` and with `platformSession` on every POST, PUT, PATCH and DELETE request.",
                     ))),
                 )
                 .security_scheme(
@@ -737,7 +852,7 @@ fn base_document() -> OpenApi {
                         let mut http = Http::new(HttpAuthScheme::Bearer);
                         http.bearer_format = Some("opaque".to_owned());
                         http.description = Some(
-                            "The `accessToken` of a cashier device, from `enrolDevice` or `refreshDeviceToken`, sent as `Authorization: Bearer <accessToken>`. It is 64 lowercase hex characters and lives 15 minutes. A revoked device gets 403 `E-170005`.".to_owned(),
+                            "The `accessToken` of a cashier device, from `enrolDevice` or `refreshDeviceToken`, sent as `Authorization: Bearer <accessToken>`. It is 64 lowercase hex characters and lives 15 minutes. A revoked device gets 403 `E-170005` on every route except `pushOperations`.".to_owned(),
                         );
                         http
                     }),
@@ -872,9 +987,10 @@ fn to_json(openapi: &OpenApi) -> String {
     operation_id = "getOpenApiDocument",
     tag = META_TAG,
     summary = "Get this OpenAPI document",
-    description = "Returns the description of every route of this API, including this one. The body is this API's OpenAPI 3.1 document. Its structure is defined by the OpenAPI Specification 3.1 (https://spec.openapis.org/oas/v3.1.0), not by a schema of this API.",
+    description = "Returns the description of every route of this API, including this one. The body is this API's OpenAPI 3.1 document. Its structure is defined by the OpenAPI Specification 3.1 (https://spec.openapis.org/oas/v3.1.0), not by a schema of this API. One client address may ask 30 times in 10 minutes, and more answers 429 `E-100007`.",
     responses(
         (status = OK, description = "The OpenAPI 3.1 document of this API, as JSON.", content_type = "application/json", body = Object),
+        (status = TOO_MANY_REQUESTS, response = RateLimited),
     ),
 )]
 async fn openapi_document(
@@ -896,6 +1012,18 @@ async fn drop_unusable_request_id(mut request: Request) -> Request {
         request.headers_mut().remove(&X_REQUEST_ID);
     }
     request
+}
+
+// A 503 is an answer a client retries, such as a busy export slot, and an ERROR line raises an
+// incident. A 503 with a fault behind it logs that fault at ERROR where it is found.
+fn log_failure(class: ServerErrorsFailureClass, latency: Duration, span: &Span) {
+    let level = match class {
+        ServerErrorsFailureClass::StatusCode(StatusCode::SERVICE_UNAVAILABLE) => Level::WARN,
+        _ => Level::ERROR,
+    };
+    DefaultOnFailure::new()
+        .level(level)
+        .on_failure(class, latency, span);
 }
 
 fn request_span(request: &Request) -> Span {
@@ -922,14 +1050,21 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use axum::{
-        body::{Body, to_bytes},
-        http::StatusCode,
-        routing::get,
-    };
+    use axum::{body::to_bytes, http::StatusCode, routing::get};
     use tower::ServiceExt;
 
     use super::*;
+
+    // Calls the function, not the router: a request through `with_middleware` here would cache the
+    // log callsites of the test below as disabled.
+    #[tokio::test]
+    async fn a_body_piece_is_copied() {
+        let piece = Bytes::from(vec![b' '; 10]);
+        let request = copy_body_pieces(Request::new(Body::from(piece.clone()))).await;
+        let read = to_bytes(request.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(read, piece);
+        assert_ne!(read.as_ptr(), piece.as_ptr());
+    }
 
     #[derive(Clone, Default)]
     struct Logs(Arc<Mutex<Vec<u8>>>);

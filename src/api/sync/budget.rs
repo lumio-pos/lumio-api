@@ -61,16 +61,27 @@ const INGEST_WAIT: Duration = Duration::from_secs(5);
 const WAIT_ROOM_BYTES: usize = 8 * 1024 * 1024;
 /// What a refused device is told to wait. A batch takes about a second.
 const RETRY_AFTER: Duration = Duration::from_secs(2);
-/// Stock movements that the sales of one request write in all. A push holds the stock lock of the
-/// outlet until it commits, and a sale with a 100-ingredient recipe writes up to 20,000 movements
-/// in about a second on the load-test machine, so a request of such sales held it for 14.6 s and
-/// the owner's stock receipts met the statement timeout. A sale that would pass the budget is not
-/// stored, and it and the operations after it are `not_processed`, so the device sends them in
-/// the next request. A sale is stored whatever it writes when no earlier sale of the request
-/// wrote a movement.
+/// Stock movements that the sales and refunds of one request write in all. A push holds the stock
+/// lock of the outlet until it commits, and a sale with a 100-ingredient recipe writes up to 20,000
+/// movements in about a second on the load-test machine, so a request of such sales held it for
+/// 14.6 s and the owner's stock receipts met the statement timeout. A sale or a refund that would
+/// pass the budget is not stored, and it and the operations after it are `not_processed`, so the
+/// device sends them in the next request. It is stored whatever it writes when nothing earlier in
+/// the request wrote a movement.
 pub(super) const MAX_BATCH_MOVEMENTS: usize = 20_000;
 
-/// Whether a sale that writes `planned` movements may join a request that has written `written`.
+/// Bytes of quarantined operations that one tenant may store in a rolling 24 hours, as
+/// `sync_quarantine.stored_bytes` counts them. The operation that passes it is still stored, and so
+/// is what each other device of the tenant pushes at the same moment. Settled by the session on
+/// 24 December 2026 (LUM-249), as is `QUARANTINE_RETRY_AFTER`.
+pub(super) const MAX_QUARANTINE_BYTES: i64 = 64 * 1024 * 1024;
+/// What a device is told to wait when the first operation of its push needs a budget that is spent.
+/// It frees itself over hours, so the wait is that of the timer ping, which also keeps the contact
+/// of the device fresh.
+pub(super) const QUARANTINE_RETRY_AFTER: Duration = Duration::from_secs(15 * 60);
+
+/// Whether a sale or a refund that writes `planned` movements may join a request that has written
+/// `written`.
 pub(super) fn movements_fit(written: usize, planned: usize) -> bool {
     written == 0 || written.saturating_add(planned) <= MAX_BATCH_MOVEMENTS
 }

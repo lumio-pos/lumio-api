@@ -7,6 +7,7 @@ mod letter;
 pub(super) mod manage;
 pub(super) mod principal;
 pub(super) mod refresh;
+pub(super) mod staff;
 mod state;
 
 pub(super) use state::{DRAIN_WINDOW, DeviceState, OFFLINE_LIMIT};
@@ -48,12 +49,15 @@ pub(super) struct Device {
     /// When the current enrolment began.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     enrolled_at: String,
-    /// The last call of the device to a sync route. It starts at `enrolledAt`, and the device locks 7 days after it.
+    /// The last sync call of the device that counted as contact. It starts at `enrolledAt`, and the device locks 7 days after it.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     last_contact_at: String,
     /// The last push that left nothing unsent. Null before the first.
     #[schema(required = true, format = DateTime, examples("2026-12-20T10:30:00.000Z"))]
     last_sync_at: Option<String>,
+    /// How many operations and stock records the device still held after its last push, as that push said, and the operations the push skipped. 0 before the first push, so 0 says nothing while `lastSyncAt` is null.
+    #[schema(format = Int32, minimum = 0, examples(0))]
+    pending_operation_count: i32,
     /// When the device was revoked. Null unless `state` is `revoked`.
     #[schema(required = true, format = DateTime, examples("2026-12-21T09:00:00.000Z"))]
     revoked_at: Option<String>,
@@ -77,6 +81,7 @@ impl Device {
             enrolled_at: utc_text(row.enrolled_at),
             last_contact_at: utc_text(row.last_contact_at),
             last_sync_at: row.last_sync_at.map(utc_text),
+            pending_operation_count: row.last_pending_operation_count,
             revoked_at: row.revoked_at.map(utc_text),
             created_at: utc_text(row.created_at),
             updated_at: utc_text(row.updated_at),
@@ -94,6 +99,7 @@ fn device_example() -> Value {
         "enrolledAt": "2026-12-20T09:00:00.000Z",
         "lastContactAt": "2026-12-20T09:00:00.000Z",
         "lastSyncAt": null,
+        "pendingOperationCount": 0,
         "revokedAt": null,
         "createdAt": "2026-12-20T09:00:00.000Z",
         "updatedAt": "2026-12-20T09:00:00.000Z",
@@ -115,7 +121,7 @@ pub(super) struct DeviceTokens {
     /// When the access token ends: 15 minutes after it was issued.
     #[schema(format = DateTime, examples("2026-12-20T09:15:00.000Z"))]
     access_expires_at: String,
-    /// Sent to `refreshDeviceToken`. It works once, and a pair issued from it comes with a new one.
+    /// Sent to `refreshDeviceToken`. It works until a newer pair is used.
     #[schema(
         min_length = 64,
         max_length = 64,

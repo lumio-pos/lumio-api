@@ -432,7 +432,7 @@ impl PrinterCaller {
 
     fn actor(&self) -> Actor {
         match self {
-            Self::Staff(principal) => Actor::Staff(principal.session.staff_id),
+            Self::Staff(principal) => principal.session.actor(),
             Self::Device(session) => Actor::Device(session.device_id),
         }
     }

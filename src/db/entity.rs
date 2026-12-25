@@ -255,6 +255,32 @@ pub mod tender {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+// An outlet of null is a cost of the whole business.
+pub mod expense {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "expense")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub outlet_id: Option<Uuid>,
+        pub business_date: TimeDate,
+        pub kind: String,
+        pub amount: i64,
+        pub note: Option<String>,
+        pub create_hash: Vec<u8>,
+        pub created_at: TimeDateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 // The percent is in hundredths of a percent.
 pub mod discount {
     use sea_orm::entity::prelude::*;
@@ -273,6 +299,11 @@ pub mod discount {
         pub scope: String,
         pub requires_beneficiary: bool,
         pub is_active: bool,
+        pub starts_on: Option<TimeDate>,
+        pub ends_on: Option<TimeDate>,
+        pub buy_quantity: Option<i16>,
+        pub get_quantity: Option<i16>,
+        pub item_ids: Option<Vec<Uuid>>,
         pub create_hash: Vec<u8>,
         pub created_at: TimeDateTimeWithTimeZone,
         pub updated_at: TimeDateTimeWithTimeZone,
@@ -308,7 +339,7 @@ pub mod category {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
-// The price is in whole rupiah.
+// The price is in whole rupiah and the cost in ten-thousandths of a rupiah.
 pub mod item {
     use sea_orm::entity::prelude::*;
 
@@ -323,11 +354,13 @@ pub mod item {
         pub name: String,
         pub barcode: Option<String>,
         pub price: Option<i64>,
+        pub cost_e4: Option<i64>,
         pub unit: String,
         pub is_stocked: bool,
         pub is_ingredient: bool,
         pub is_taxed: bool,
         pub is_active: bool,
+        pub sale_kind: String,
         pub current_recipe_version_id: Option<Uuid>,
         pub create_hash: Vec<u8>,
         pub created_at: TimeDateTimeWithTimeZone,
@@ -431,7 +464,7 @@ pub mod modifier_group {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
-// The server makes the id of an option.
+// The client makes the id of an option, or the default of the column when it sends none.
 pub mod modifier_option {
     use sea_orm::entity::prelude::*;
 
@@ -702,7 +735,7 @@ pub mod staff {
         pub updated_at: TimeDateTimeWithTimeZone,
     }
 
-    /// The lock the server holds on a profile. A timed lock lives on the till only.
+    /// The lock the server holds on a profile. The timed lock of the refund check is `pin_locked_until`.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter, DeriveActiveEnum)]
     #[sea_orm(rs_type = "String", db_type = "Text")]
     pub enum LockState {
@@ -795,8 +828,55 @@ pub mod audit_event {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
-// Without `flag_reasons` and the force-close columns, which no response shows. The two sums that
-// are generated columns are read only.
+// The roles of Lumio staff, which only `lumio_operator` reads and writes.
+pub mod platform_role {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "platform_role")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub name: String,
+        pub is_owner: bool,
+        pub permissions: Vec<String>,
+        pub create_hash: Option<Vec<u8>>,
+        pub created_at: TimeDateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+// The log of Lumio staff, which only `lumio_operator` reads. Without `details`, for the reason
+// `audit_event` is without `before`.
+pub mod platform_audit {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "platform_audit")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub at: TimeDateTimeWithTimeZone,
+        pub actor: String,
+        pub staff_id: Option<Uuid>,
+        pub action: String,
+        pub tenant_id: Option<Uuid>,
+        pub tenant_name: Option<String>,
+        pub invoice_number: Option<String>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+// Without `flag_reasons` and the force-close columns that no response shows. The two sums that are
+// generated columns are read only.
 pub mod shift {
     use sea_orm::entity::prelude::*;
 
@@ -827,6 +907,7 @@ pub mod shift {
         pub counted_cash: Option<i64>,
         pub cash_difference: Option<i64>,
         pub flags: Vec<String>,
+        pub force_close_note: Option<String>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -849,6 +930,7 @@ pub mod cash_movement {
         pub kind: String,
         pub amount: i64,
         pub note: Option<String>,
+        pub reason: Option<String>,
         pub created_by: Uuid,
         pub created_at: TimeDateTimeWithTimeZone,
         pub received_at: TimeDateTimeWithTimeZone,
@@ -1042,6 +1124,7 @@ pub mod sale_line {
         pub line_amount: i64,
         pub net_amount: i64,
         pub total_amount: i64,
+        pub is_pass_through: bool,
         pub cost_e4: Option<i64>,
         pub refunded_quantity: i32,
         pub refunded_amount: i64,
@@ -1166,6 +1249,7 @@ pub mod refund {
         pub staff_name: String,
         pub shift_id: Option<Uuid>,
         pub device_id: Option<Uuid>,
+        pub flags: Vec<String>,
         pub create_hash: Vec<u8>,
     }
 
@@ -1194,6 +1278,7 @@ pub mod refund_line {
         pub tax_amount: i64,
         pub stock_action: String,
         pub cost_e4: Option<i64>,
+        pub counted_amount: Option<i64>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

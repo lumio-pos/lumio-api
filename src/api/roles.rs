@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     response::Response,
 };
-use sea_orm::{ActiveModelTrait, DbErr, EntityTrait, IntoActiveModel, Set};
+use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::{
@@ -33,7 +33,7 @@ use super::{
     sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide},
 };
 use crate::{
-    audit::{self, Actor, Changes},
+    audit::{self, Changes},
     db::{Database, TenantTx, entity::role},
     permission::{self, Permission},
 };
@@ -379,18 +379,14 @@ impl CreateHash for role::Model {
         self.create_hash.as_deref()
     }
 
-    fn insert_error(error: DbErr) -> ApiError {
-        create::name_taken(error, ApiError::RoleNameTaken)
+    fn taken() -> ApiError {
+        ApiError::RoleNameTaken
     }
 }
 
 // The Owner role holds every permission, even one added after its list was stored.
 pub(super) fn held(row: &role::Model) -> Vec<String> {
-    if row.is_owner {
-        permission::all_names()
-    } else {
-        row.permissions.clone()
-    }
+    permission::held(row.is_owner, row.permissions.clone())
 }
 
 impl From<role::Model> for Role {
@@ -568,9 +564,9 @@ pub(super) async fn create_role(
     let source_id = body_uuid(&body.source_role_id, "sourceRoleId")?;
     let name = display_text(body.name, "name", NAME_MAX)?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::RolesManage, None)
+        .await?;
     ensure_writable(&tx).await?;
     let values = json!({"name": name, "sourceRoleId": source_id.to_string()});
     let hash = create::hash(&values);
@@ -589,7 +585,7 @@ pub(super) async fn create_role(
         .into_iter()
         .filter(|name| name != Permission::RolesManage.name())
         .collect();
-    if permission::exceeds(&permissions, &principal.session.permissions) {
+    if permission::exceeds(&permissions, &session.permissions) {
         return Err(ApiError::RoleExceedsOwnPermissions.into());
     }
     let row = role::ActiveModel {
@@ -605,7 +601,7 @@ pub(super) async fn create_role(
         Created::New(_) => {
             audit::record(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                session.actor(),
                 "role.create",
                 "role",
                 id,
@@ -707,9 +703,9 @@ pub(super) async fn update_role(
     let role_id = path_uuid(&role_id, "roleId")?;
     let change = body.check()?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::RolesManage, None)
+        .await?;
     ensure_writable(&tx).await?;
     let row =
         create::find_locked::<role::Entity>(&tx, role_id, true, ApiError::RoleNotFound).await?;
@@ -739,7 +735,7 @@ pub(super) async fn update_role(
             .filter(|name| !row.permissions.contains(name))
             .cloned()
             .collect();
-        if permission::exceeds(&added, &principal.session.permissions) {
+        if permission::exceeds(&added, &session.permissions) {
             return Err(ApiError::RoleExceedsOwnPermissions.into());
         }
         if !added.is_empty() || wanted.len() != row.permissions.len() {
@@ -757,13 +753,7 @@ pub(super) async fn update_role(
             .await
             .map_err(|error| create::name_taken(error, ApiError::RoleNameTaken))?;
         changes
-            .write(
-                &tx,
-                Actor::Staff(principal.session.staff_id),
-                "role.update",
-                "role",
-                role_id,
-            )
+            .write(&tx, session.actor(), "role.update", "role", role_id)
             .await
             .map_err(database_error)?;
         stamp_tenant_wide(&tx, SyncEntityType::Role, role_id, SyncChangeAction::Upsert)
@@ -803,9 +793,9 @@ pub(super) async fn delete_role(
     principal.require(Permission::RolesManage)?;
     let role_id = path_uuid(&role_id, "roleId")?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::RolesManage, None)
+        .await?;
     ensure_writable(&tx).await?;
     let row =
         create::find_locked::<role::Entity>(&tx, role_id, true, ApiError::RoleNotFound).await?;
@@ -824,7 +814,7 @@ pub(super) async fn delete_role(
         })?;
     audit::record(
         &tx,
-        Actor::Staff(principal.session.staff_id),
+        session.actor(),
         "role.delete",
         "role",
         role_id,

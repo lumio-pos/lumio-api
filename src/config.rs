@@ -13,7 +13,9 @@ use crate::{
     identity::PinIterations,
     mail::{MailFrom, ResendApiKey},
     photos::{PhotoConfig, PhotoContainerUrl, PhotoSas},
+    platform::ConsoleKey,
     push::{FcmServiceAccount, ServiceAccountError},
+    turnstile::TurnstileSecret,
 };
 
 const BIND_ADDR: &str = "LUMIO_BIND_ADDR";
@@ -33,6 +35,10 @@ const PLAN_YEARLY_PER_OUTLET: &str = "LUMIO_PLAN_YEARLY_PER_OUTLET";
 const BANK_NAME: &str = "LUMIO_BANK_NAME";
 const BANK_ACCOUNT_NUMBER: &str = "LUMIO_BANK_ACCOUNT_NUMBER";
 const BANK_ACCOUNT_HOLDER: &str = "LUMIO_BANK_ACCOUNT_HOLDER";
+const CONSOLE_ORIGIN: &str = "LUMIO_CONSOLE_ORIGIN";
+const OPERATOR_DATABASE_URL: &str = "LUMIO_OPERATOR_DATABASE_URL";
+const CONSOLE_KEY: &str = "LUMIO_CONSOLE_KEY";
+const TURNSTILE_SECRET_KEY: &str = "LUMIO_TURNSTILE_SECRET_KEY";
 
 // Caddy on the same VM is the only client, so loopback keeps the API off the network.
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
@@ -43,6 +49,8 @@ pub struct Config {
     pub database_url: DatabaseUrl,
     pub web_origin: WebOrigin,
     pub mail: MailConfig,
+    /// None when no secret key is set: `startRegistration` then has no challenge.
+    pub turnstile: Option<TurnstileSecret>,
     /// None only in development: item photos are off, and `uploadItemPhoto` answers 503.
     pub photos: Option<PhotoConfig>,
     /// None when no key file is set: push alerts are off in any environment, and the API says so
@@ -52,6 +60,19 @@ pub struct Config {
     pub min_versions: MinVersions,
     /// The prices and the bank account of the subscription. They have no default in any environment.
     pub billing: BillingConfig,
+    /// None when no setting of the console of Lumio staff is set. A mistake in one of them switches
+    /// the console off and must not stop the API that the shops use, so it is kept here and is no
+    /// error of `from_lookup`.
+    pub console: Result<Option<ConsoleConfig>, ConfigError>,
+}
+
+/// What the console of Lumio staff needs (`docs/contract/platform.md`).
+#[derive(Debug)]
+pub struct ConsoleConfig {
+    pub origin: WebOrigin,
+    /// The URL of the `lumio_operator` role.
+    pub operator_database_url: DatabaseUrl,
+    pub key: ConsoleKey,
 }
 
 /// How the API sends email. The log transport sends nothing, so only a development setup may use it.
@@ -94,6 +115,13 @@ impl WebOrigin {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// What a browser sends in `Host` for this origin: the text after `://`.
+    pub(crate) fn authority(&self) -> &str {
+        self.0
+            .split_once("://")
+            .map_or(&self.0, |(_, authority)| authority)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -123,6 +151,9 @@ pub enum ConfigError {
     // The value is left out: it is the secret.
     #[error("LUMIO_RESEND_API_KEY must be printable ASCII with no spaces")]
     InvalidResendApiKey,
+    // The value is left out: it is the secret.
+    #[error("LUMIO_TURNSTILE_SECRET_KEY must be printable ASCII with no spaces")]
+    InvalidTurnstileSecret,
     #[error(
         "LUMIO_PHOTO_CONTAINER_URL and LUMIO_PHOTO_CONTAINER_SAS are not set, and production has no other way to store item photos"
     )]
@@ -154,6 +185,15 @@ pub enum ConfigError {
     InvalidMinVersion { name: &'static str },
     #[error("LUMIO_WEB_ORIGIN must use https in production")]
     InsecureWebOrigin,
+    #[error("LUMIO_CONSOLE_ORIGIN is not set")]
+    MissingConsoleOrigin,
+    // The value is left out: it may hold credentials.
+    #[error(
+        "LUMIO_CONSOLE_ORIGIN must be an origin such as https://console.example.com, with no path, query or credentials"
+    )]
+    InvalidConsoleOrigin,
+    #[error("LUMIO_CONSOLE_ORIGIN must use https in production")]
+    InsecureConsoleOrigin,
     #[error("{name} is not set")]
     MissingDatabaseUrl { name: &'static str },
     #[error("{name} is not set, and the subscription has no default for it")]
@@ -174,6 +214,15 @@ pub enum ConfigError {
         name: &'static str,
         source: sqlx::Error,
     },
+    #[error(
+        "{name} is not set, and the console needs LUMIO_CONSOLE_ORIGIN, LUMIO_OPERATOR_DATABASE_URL and LUMIO_CONSOLE_KEY"
+    )]
+    IncompleteConsole { name: &'static str },
+    #[error("LUMIO_CONSOLE_ORIGIN must be another origin than LUMIO_WEB_ORIGIN")]
+    SharedConsoleOrigin,
+    // The value is left out: it is the secret.
+    #[error("LUMIO_CONSOLE_KEY must be 64 hex characters, such as openssl rand -hex 32 prints")]
+    InvalidConsoleKey,
 }
 
 pub fn database_url(
@@ -186,6 +235,22 @@ pub fn database_url(
         .map_err(|_| ConfigError::NotUtf8 { name })?
         .parse()
         .map_err(|source| ConfigError::InvalidDatabaseUrl { name, source })
+}
+
+/// The origin of the console of Lumio staff, where a set-up link leads. The link is a credential, so
+/// only development may send it over plain http.
+pub fn console_origin(lookup: impl Fn(&str) -> Option<OsString>) -> Result<WebOrigin, ConfigError> {
+    let value =
+        optional_setting(CONSOLE_ORIGIN, &lookup)?.ok_or(ConfigError::MissingConsoleOrigin)?;
+    parse_console_origin(&value, development(&lookup)?)
+}
+
+fn parse_console_origin(value: &str, development: bool) -> Result<WebOrigin, ConfigError> {
+    let origin = WebOrigin::parse(value).ok_or(ConfigError::InvalidConsoleOrigin)?;
+    if !development && !origin.as_str().starts_with("https://") {
+        return Err(ConfigError::InsecureConsoleOrigin);
+    }
+    Ok(origin)
 }
 
 // A variable that is set but empty counts as unset, as a blank line in an env file is meant.
@@ -228,6 +293,14 @@ fn mail_config(
         (None, true) => Ok(MailConfig::Log),
         (None, false) => Err(ConfigError::MissingResendApiKey),
     }
+}
+
+fn turnstile_config(
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<TurnstileSecret>, ConfigError> {
+    optional_setting(TURNSTILE_SECRET_KEY, lookup)?
+        .map(|key| TurnstileSecret::parse(key).ok_or(ConfigError::InvalidTurnstileSecret))
+        .transpose()
 }
 
 // Both or neither: one without the other cannot work, so it fails at startup in every
@@ -324,6 +397,37 @@ fn billing_config(
     Ok(BillingConfig { prices, bank })
 }
 
+// All three or none: one without the others cannot work.
+fn console_config(
+    development: bool,
+    web_origin: &WebOrigin,
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<ConsoleConfig>, ConfigError> {
+    let origin = optional_setting(CONSOLE_ORIGIN, lookup)?;
+    let operator_url = optional_setting(OPERATOR_DATABASE_URL, lookup)?;
+    let key = optional_setting(CONSOLE_KEY, lookup)?;
+    if origin.is_none() && operator_url.is_none() && key.is_none() {
+        return Ok(None);
+    }
+    let required =
+        |setting: Option<String>, name| setting.ok_or(ConfigError::IncompleteConsole { name });
+    let origin = required(origin, CONSOLE_ORIGIN)?;
+    required(operator_url, OPERATOR_DATABASE_URL)?;
+    let key = required(key, CONSOLE_KEY)?;
+
+    let origin = parse_console_origin(&origin, development)?;
+    if origin == *web_origin {
+        return Err(ConfigError::SharedConsoleOrigin);
+    }
+    let operator_database_url = database_url(OPERATOR_DATABASE_URL, lookup)?;
+    let key = ConsoleKey::parse(&key).ok_or(ConfigError::InvalidConsoleKey)?;
+    Ok(Some(ConsoleConfig {
+        origin,
+        operator_database_url,
+        key,
+    }))
+}
+
 fn pin_iterations(
     lookup: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<PinIterations, ConfigError> {
@@ -371,6 +475,7 @@ impl Config {
             return Err(ConfigError::InsecureWebOrigin);
         }
         let mail = mail_config(development, &lookup)?;
+        let turnstile = turnstile_config(&lookup)?;
         let photos = photo_config(development, &lookup)?;
         let fcm = fcm_config(development, &lookup)?;
         let pin_iterations = pin_iterations(&lookup)?;
@@ -379,16 +484,19 @@ impl Config {
             cashier_android: min_version(MIN_VERSION_CASHIER_ANDROID, &lookup)?,
             cashier_desktop: min_version(MIN_VERSION_CASHIER_DESKTOP, &lookup)?,
         };
+        let console = console_config(development, &web_origin, &lookup);
         Ok(Self {
             bind_addr,
             database_url: database_url(DATABASE_URL, lookup)?,
             web_origin,
             mail,
+            turnstile,
             photos,
             fcm,
             pin_iterations,
             min_versions,
             billing,
+            console,
         })
     }
 }

@@ -43,12 +43,12 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.
 /// - `E-100002`: status 404. No route matches the path.
 /// - `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.
-/// - `E-100004`: status 503. The database cannot serve the request now, or a statement ran past its time limit. Retry later.
-/// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.
+/// - `E-100004`: status 503. The database cannot serve the request now, a statement ran past its time limit, or the request was stopped to end a deadlock. Retry later.
+/// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, does not match the schema of the operation, breaks a rule of one field, or is JSON that took more than 30 seconds to arrive, except on `pushOperations`. `field` names the field, or is `_root` when the body as a whole is refused.
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
-/// - `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.
+/// - `E-100007`: status 429. A request budget is used up: one of the client, or one of the whole service where the operation says so. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.
 /// - `E-100008`: status 400. A query or path parameter is missing, malformed or out of range. `field` names the parameter, or is `_root` when the query cannot be read as a whole.
-/// - `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.
+/// - `E-100009`: status 409. A create repeats the `id` of an existing record with other values, or an option of a modifier group has the `id` of an option of another group, and `field` names it. The same `id` with the same values answers like the first create.
 /// - `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.
 /// - `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.
 /// - `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.
@@ -56,7 +56,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
 /// - `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.
 /// - `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.
-/// - `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.
+/// - `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired. Also a cashier device whose `x-lumio-staff` header is missing or does not fit, on an operation that needs the staff member.
 /// - `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.
 /// - `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.
 /// - `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.
@@ -67,14 +67,15 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-110014`: status 409. The email of the invitation already has an account.
 /// - `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.
 /// - `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.
+/// - `E-110017`: status 400, field `turnstileToken`. The Turnstile token is missing, too long, not valid, expired or used already. Get a new token from the widget and send the request again.
 /// - `E-120001`: status 403. A billing operation is called with a bearer token or a device credential. Billing is for the web back office only.
 /// - `E-120002`: status 404. The invoice is not found. An invoice of another tenant is not found either.
 /// - `E-130001`: status 403. The Owner role cannot be edited or deleted.
 /// - `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.
 /// - `E-130003`: status 404. The role is not found. A role of another tenant is not found either.
 /// - `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.
-/// - `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.
-/// - `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.
+/// - `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks. A cashier device gets it too when it gives a profile with a back-office account a new role or deactivates it.
+/// - `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role, works in all outlets and has a back-office account.
 /// - `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.
 /// - `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.
 /// - `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.
@@ -83,7 +84,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.
 /// - `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.
 /// - `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.
-/// - `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.
+/// - `E-140008`: status 400, the field that is wrong. A value does not fit the `kind` of the discount, or `percent` is 0.
 /// - `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.
 /// - `E-140010`: status 409. The device already holds the most printers it may, which is 5.
 /// - `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.
@@ -95,7 +96,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.
 /// - `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet of the device are not told apart from a wrong PIN.
 /// - `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.
-/// - `E-160007`: status 403. The PIN was right, but the staff profile stopped being active in the outlet of the device before the refund was written.
+/// - `E-160007`: status 403. The staff member that a device names in `x-lumio-staff` is unknown, deactivated, without a PIN or not in the outlet of the device. The causes are not told apart. `createRefund` answers it when the PIN was right and the profile stopped being active in that outlet before the refund was written.
 /// - `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.
 /// - `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.
 /// - `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.
@@ -110,9 +111,9 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.
 /// - `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.
 /// - `E-210004`: status 404. The category is not found. A category of another tenant is not found either.
-/// - `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.
+/// - `E-210005`: status 409, field `isActive` or `categoryId`, or field `categoryName` of a row that `importItems` skipped. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.
 /// - `E-210006`: status 409, field `barcode`. Another active item has this barcode.
-/// - `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.
+/// - `E-210007`: status 400, the field names which. A category, outlet, modifier group, item or ingredient that the body names does not exist, the ingredient is not an ingredient, or the item is not sold as goods.
 /// - `E-210009`: status 404. The item is not found. An item of another tenant is not found either.
 /// - `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.
 /// - `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.
@@ -120,11 +121,10 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.
 /// - `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.
 /// - `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.
-/// - `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.
 /// - `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.
 /// - `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.
 /// - `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.
-/// - `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.
+/// - `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet where `getStockLevel` asks for it, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.
 /// - `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.
 /// - `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.
 /// - `E-220004`: status 400, the field names which. A unit cost is negative.
@@ -135,13 +135,31 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.
 /// - `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.
 /// - `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.
-/// - `E-400006`: status 400, field `shiftId`. The tender is cash and the refund names no shift.
+/// - `E-400006`: status 400, field `shiftId`. The refund names no shift, and its tender is cash or a cashier device makes it.
 /// - `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.
 /// - `E-400008`: status 400, field `note`. The reason is `other` and there is no note.
 /// - `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.
 /// - `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.
 /// - `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
-/// - `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows, 50. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
+/// - `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows: 50 in all, 10 of one tenant and 5 of one sign-in of the app. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
+/// - `E-600005`: status 404. The expense is not found. One of another tenant, or outside the outlets the caller works in, is not found either.
+/// - `E-700001`: status 401. The email, the password or the code of a member of the Lumio staff is wrong, or the account is locked.
+/// - `E-700002`: status 400, field `token`. The set-up link is malformed, unknown, used, replaced or past its 24 hours.
+/// - `E-700003`: status 400, field `code`. The code does not belong to the latest secret of the set-up link, or its 30 seconds are over.
+/// - `E-700004`: status 404. The member of the Lumio staff is not found.
+/// - `E-700005`: status 409. The change would leave the console without an Owner who has finished the set-up.
+/// - `E-700006`: status 409, field `email`. A member of the Lumio staff with this email exists.
+/// - `E-700007`: status 404. The role of the Lumio staff is not found.
+/// - `E-700008`: status 409, field `name`. A role of the Lumio staff with this name exists, ignoring letter case.
+/// - `E-700009`: status 409. A member of the Lumio staff has the role, so it cannot be deleted.
+/// - `E-700010`: status 403. The Owner role of the Lumio staff cannot be changed or deleted.
+/// - `E-700011`: status 404. The tenant is not found. A deleted tenant is not found either.
+/// - `E-700012`: status 404. The invoice is not found. An invoice of a deleted tenant is not found either.
+/// - `E-700013`: status 409. The invoice is already paid.
+/// - `E-700014`: status 409, field `total`. The total of the invoice is not the total that was sent. Nothing is paid.
+/// - `E-700015`: status 400, field `paidOn`. The date is after today in WIB.
+/// - `E-700016`: status 400, field `paidOn`. The date is before the WIB date the invoice was issued.
+/// - `E-700017`: status 409. The date gives a period that has already ended. Nothing is paid.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -199,6 +217,8 @@ pub enum ApiError {
     InvitationNotFound,
     #[serde(rename = "E-110016")]
     StaffNotInvitable,
+    #[serde(rename = "E-110017")]
+    InvalidTurnstileToken,
     #[serde(rename = "E-120001")]
     BillingWebOnly,
     #[serde(rename = "E-120002")]
@@ -305,8 +325,6 @@ pub enum ApiError {
     IngredientRepeated,
     #[serde(rename = "E-210015")]
     ModifierGroupNotFound,
-    #[serde(rename = "E-210016")]
-    OptionNotInGroup,
     #[serde(rename = "E-210017")]
     RecipeQuantityNotPositive,
     #[serde(rename = "E-210018")]
@@ -349,6 +367,42 @@ pub enum ApiError {
     ExportBusy,
     #[serde(rename = "E-600004")]
     DashboardStreamsFull,
+    #[serde(rename = "E-600005")]
+    ExpenseNotFound,
+    #[serde(rename = "E-700001")]
+    PlatformSignInRefused,
+    #[serde(rename = "E-700002")]
+    InvalidSetupLink,
+    #[serde(rename = "E-700003")]
+    InvalidSetupCode,
+    #[serde(rename = "E-700004")]
+    PlatformStaffNotFound,
+    #[serde(rename = "E-700005")]
+    PlatformLastOwner,
+    #[serde(rename = "E-700006")]
+    PlatformStaffEmailTaken,
+    #[serde(rename = "E-700007")]
+    PlatformRoleNotFound,
+    #[serde(rename = "E-700008")]
+    PlatformRoleNameTaken,
+    #[serde(rename = "E-700009")]
+    PlatformRoleInUse,
+    #[serde(rename = "E-700010")]
+    PlatformRoleIsOwner,
+    #[serde(rename = "E-700011")]
+    PlatformTenantNotFound,
+    #[serde(rename = "E-700012")]
+    PlatformInvoiceNotFound,
+    #[serde(rename = "E-700013")]
+    InvoiceAlreadyPaid,
+    #[serde(rename = "E-700014")]
+    InvoiceTotalChanged,
+    #[serde(rename = "E-700015")]
+    PaidOnInFuture,
+    #[serde(rename = "E-700016")]
+    PaidOnBeforeIssue,
+    #[serde(rename = "E-700017")]
+    PaidPeriodOver,
 }
 
 /// One reason the request failed.
@@ -406,7 +460,7 @@ impl ApiError {
             ),
             Self::RateLimited => (
                 StatusCode::TOO_MANY_REQUESTS,
-                "Too many requests from this client. Retry after the time in the Retry-After header.",
+                "Too many requests. Retry after the time in the Retry-After header.",
             ),
             Self::InvalidQuery => (
                 StatusCode::BAD_REQUEST,
@@ -439,6 +493,10 @@ impl ApiError {
             Self::InvalidCode => (
                 StatusCode::BAD_REQUEST,
                 "The code is wrong, expired or tried too often. Ask for a new code.",
+            ),
+            Self::InvalidTurnstileToken => (
+                StatusCode::BAD_REQUEST,
+                "The sign-up check failed. Get a new token from the widget and send the request again.",
             ),
             Self::WrongCredentials => (
                 StatusCode::UNAUTHORIZED,
@@ -500,11 +558,11 @@ impl ApiError {
             ),
             Self::RoleExceedsOwnPermissions => (
                 StatusCode::FORBIDDEN,
-                "The change involves a role that holds a permission the caller lacks.",
+                "The change involves a role that holds a permission the caller lacks, or a cashier device may not make it for a profile with a back-office account.",
             ),
             Self::LastOwner => (
                 StatusCode::CONFLICT,
-                "The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.",
+                "The change would leave the tenant without an active staff profile that holds the Owner role, works in all outlets and has a back-office account.",
             ),
             Self::RolePermissionForbidden => (
                 StatusCode::BAD_REQUEST,
@@ -537,7 +595,7 @@ impl ApiError {
             ),
             Self::DiscountValueInvalid => (
                 StatusCode::BAD_REQUEST,
-                "A percent discount needs a `percent` above 0 and no `amount`. An amount discount needs an `amount` of 1 or more and no `percent`.",
+                "A percent discount needs a `percent` above 0. An amount discount needs an `amount` of 1 or more. A buy_get discount needs `buyQuantity`, `getQuantity` and `itemIds`, the scope `line` and no beneficiary. No kind takes the values of another.",
             ),
             Self::DiscountNotFound => (StatusCode::NOT_FOUND, "The discount is not found."),
             Self::PrinterLimitReached => (
@@ -567,7 +625,7 @@ impl ApiError {
             ),
             Self::StaffNotInOutlet => (
                 StatusCode::FORBIDDEN,
-                "The staff profile is no longer active in the outlet of this device.",
+                "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
             ),
             Self::BillingWebOnly => (
                 StatusCode::FORBIDDEN,
@@ -585,7 +643,7 @@ impl ApiError {
             ),
             Self::InvalidDeviceProof => (
                 StatusCode::UNAUTHORIZED,
-                "The device proof is invalid, or the refresh token is unknown, expired or reused. Enrol the device again.",
+                "The device proof is invalid, or the refresh token is unknown, expired or reused. Try once more after a minute, then enrol the device again.",
             ),
             Self::DeviceRevoked => (StatusCode::FORBIDDEN, "The device is revoked."),
             Self::DeviceLettersUsed => (
@@ -625,7 +683,7 @@ impl ApiError {
             ),
             Self::CatalogueReferenceMissing => (
                 StatusCode::BAD_REQUEST,
-                "A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.",
+                "A category, outlet, modifier group, item or ingredient that the body names does not exist, the ingredient is not an ingredient, or the item is not sold as goods.",
             ),
             Self::ItemNotFound => (StatusCode::NOT_FOUND, "The item is not found."),
             Self::PhotoTypeNotAllowed => (
@@ -651,10 +709,6 @@ impl ApiError {
             Self::ModifierGroupNotFound => {
                 (StatusCode::NOT_FOUND, "The modifier group is not found.")
             }
-            Self::OptionNotInGroup => (
-                StatusCode::BAD_REQUEST,
-                "The option id is not an option of this modifier group.",
-            ),
             Self::RecipeQuantityNotPositive => (
                 StatusCode::BAD_REQUEST,
                 "A recipe quantity must be above 0.",
@@ -669,7 +723,7 @@ impl ApiError {
             ),
             Self::StockItemNotFound => (
                 StatusCode::NOT_FOUND,
-                "The item or the stock count is not found, or the item has no stock level in this outlet.",
+                "The item or the stock count is not found, or the item has no stock level to read in this outlet.",
             ),
             Self::ItemNotStocked => (
                 StatusCode::CONFLICT,
@@ -704,7 +758,7 @@ impl ApiError {
             ),
             Self::RefundShiftRequired => (
                 StatusCode::BAD_REQUEST,
-                "A cash refund needs the shift the cash leaves from.",
+                "A cash refund and a refund from a device need a shift.",
             ),
             Self::RefundShiftNotOpen => (
                 StatusCode::CONFLICT,
@@ -730,6 +784,62 @@ impl ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "The owner dashboard has as many open streams as the service allows. Retry after the time in the Retry-After header.",
             ),
+            Self::ExpenseNotFound => (StatusCode::NOT_FOUND, "The expense is not found."),
+            Self::PlatformSignInRefused => (
+                StatusCode::UNAUTHORIZED,
+                "The email, the password or the code is wrong, or the account is locked.",
+            ),
+            Self::InvalidSetupLink => (
+                StatusCode::BAD_REQUEST,
+                "The set-up link is unknown, used, replaced or expired. Ask an Owner for a new link.",
+            ),
+            Self::InvalidSetupCode => (
+                StatusCode::BAD_REQUEST,
+                "The code is wrong or its 30 seconds are over. Type the code the app shows now.",
+            ),
+            Self::PlatformStaffNotFound => {
+                (StatusCode::NOT_FOUND, "The staff member is not found.")
+            }
+            Self::PlatformLastOwner => (
+                StatusCode::CONFLICT,
+                "This is the last Owner who has finished the set-up. Another one must finish it first.",
+            ),
+            Self::PlatformStaffEmailTaken => (
+                StatusCode::CONFLICT,
+                "A staff member with this email exists.",
+            ),
+            Self::PlatformRoleNotFound => (StatusCode::NOT_FOUND, "The role is not found."),
+            Self::PlatformRoleNameTaken => (
+                StatusCode::CONFLICT,
+                "A role with this name exists. Names are compared ignoring letter case.",
+            ),
+            Self::PlatformRoleInUse => (
+                StatusCode::CONFLICT,
+                "A staff member has the role. Give those staff another role first.",
+            ),
+            Self::PlatformRoleIsOwner => (
+                StatusCode::FORBIDDEN,
+                "The Owner role cannot be changed or deleted.",
+            ),
+            Self::PlatformTenantNotFound => (StatusCode::NOT_FOUND, "The tenant is not found."),
+            Self::PlatformInvoiceNotFound => (StatusCode::NOT_FOUND, "The invoice is not found."),
+            Self::InvoiceAlreadyPaid => (StatusCode::CONFLICT, "The invoice is already paid."),
+            Self::InvoiceTotalChanged => (
+                StatusCode::CONFLICT,
+                "The total of the invoice is not the total that was sent. Read the invoice again.",
+            ),
+            Self::PaidOnInFuture => (
+                StatusCode::BAD_REQUEST,
+                "The date of the transfer is after today in WIB.",
+            ),
+            Self::PaidOnBeforeIssue => (
+                StatusCode::BAD_REQUEST,
+                "The date of the transfer is before the invoice was issued.",
+            ),
+            Self::PaidPeriodOver => (
+                StatusCode::CONFLICT,
+                "The date of the transfer gives a period that has already ended.",
+            ),
         };
         (status, self.body(Cow::Borrowed(message)))
     }
@@ -740,9 +850,10 @@ impl ApiError {
             Self::InvalidEmail => "email",
             Self::InvalidPassword => "password",
             Self::InvalidBusinessName => "businessName",
-            Self::InvalidCode | Self::InvalidEnrolmentCode => "code",
+            Self::InvalidTurnstileToken => "turnstileToken",
+            Self::InvalidCode | Self::InvalidEnrolmentCode | Self::InvalidSetupCode => "code",
             Self::InvalidPublicKey => "publicKey",
-            Self::InvalidResetToken | Self::InvalidInvitation => "token",
+            Self::InvalidResetToken | Self::InvalidInvitation | Self::InvalidSetupLink => "token",
             Self::InvalidCurrentPassword => "currentPassword",
             Self::InvalidCursor => "cursor",
             Self::InvalidPin | Self::PinTooEasy => "pin",
@@ -779,6 +890,10 @@ impl ApiError {
             Self::RefundNoteRequired => "note",
             Self::ReportRangeReversed => "businessDateFrom",
             Self::ReportRangeTooLong => "businessDateTo",
+            Self::PlatformStaffEmailTaken => "email",
+            Self::PlatformRoleNameTaken => "name",
+            Self::InvoiceTotalChanged => "total",
+            Self::PaidOnInFuture | Self::PaidOnBeforeIssue => "paidOn",
             _ => ROOT_FIELD,
         }
     }
@@ -808,6 +923,16 @@ impl ApiError {
             detail.field = field.clone();
         }
         (status, Json(body)).into_response()
+    }
+
+    /// The reason for one part of a request that is refused while the rest is served, such as a row
+    /// of an import.
+    pub(super) fn detail(self, field: &'static str, message: &'static str) -> ErrorDetail {
+        ErrorDetail {
+            code: self,
+            field: field.into(),
+            message: message.into(),
+        }
     }
 }
 
@@ -902,8 +1027,37 @@ macro_rules! response_type {
 }
 pub(super) use response_type;
 
-// A response whose status more than one code can fill, with one named example for each.
+// A response whose status more than one code can fill, with one named example for each. A 403 of a
+// route that a till calls for its staff member ends with `staff_on_till`, which adds what the route
+// refuses such a call for (`StaffPrincipal`).
 macro_rules! response_examples {
+    ($vis:vis $name:ident, $text:literal, [$($example:tt),+ $(,)?], staff_on_till) => {
+        $crate::api::error::response_examples!(
+            $vis $name,
+            concat!(
+                $text,
+                " A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
+            ),
+            [
+                $($example,)+
+                (
+                    "deviceRevoked",
+                    "The device is revoked.",
+                    $crate::api::error::ApiError::DeviceRevoked
+                ),
+                (
+                    "staffNotInOutlet",
+                    "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    $crate::api::error::ApiError::StaffNotInOutlet
+                ),
+                (
+                    "staffPinLocked",
+                    "The staff member is locked.",
+                    $crate::api::error::ApiError::StaffPinLocked
+                ),
+            ]
+        );
+    };
     ($vis:vis $name:ident, $text:expr, [$(($key:literal, $summary:literal, $error:expr)),+ $(,)?]) => {
         $vis struct $name;
 
@@ -963,6 +1117,17 @@ response_type!(
 );
 
 response_examples!(
+    pub(super) StaffReadRefused,
+    "The signed-in user or the staff member of a cashier device lacks the permission the operation needs (`E-110011`).",
+    [(
+        "permission",
+        "The user or the staff member lacks the permission.",
+        ApiError::PermissionDenied
+    )],
+    staff_on_till
+);
+
+response_examples!(
     pub(super) WriteRefused,
     "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), or a tenant whose subscription is read-only (`E-100010`).",
     [
@@ -981,6 +1146,34 @@ response_examples!(
         ("outOfScope", "The user does not work in all outlets.", ApiError::OutletOutOfScope),
         ("readOnly", "The tenant is read-only.", ApiError::TenantReadOnly),
     ]
+);
+
+response_examples!(
+    pub(super) StaffTenantWriteRefused,
+    "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a cashier device who lacks the permission the operation needs (`E-110011`) or does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+    [
+        (
+            "crossSite",
+            "The request comes from another site.",
+            ApiError::CrossSiteRequest
+        ),
+        (
+            "permission",
+            "The user or the staff member lacks the permission.",
+            ApiError::PermissionDenied
+        ),
+        (
+            "outOfScope",
+            "The user or the staff member does not work in all outlets.",
+            ApiError::OutletOutOfScope
+        ),
+        (
+            "readOnly",
+            "The tenant is read-only.",
+            ApiError::TenantReadOnly
+        ),
+    ],
+    staff_on_till
 );
 
 fn error_details() -> Schema {
@@ -1042,7 +1235,7 @@ fn rate_limited_example() -> serde_json::Value {
 
 fn rate_limited_response() -> ResponseBuilder {
     ResponseBuilder::new()
-        .description("A request budget of the client is used up. Nothing of the request was done. Retry after `Retry-After` seconds.")
+        .description("A request budget is used up: one of the client, or one of the whole service where the operation says so. Nothing of the request was done. Retry after `Retry-After` seconds.")
         .header(RETRY_AFTER.as_str(), retry_after_header().build())
         .content(
         "application/json",
@@ -1109,7 +1302,7 @@ pub(super) fn error_examples_response<const N: usize>(
 fn cross_site_response() -> ResponseBuilder {
     error_response(
         ApiError::CrossSiteRequest,
-        "A browser on another site sent a request with a method other than GET, HEAD, OPTIONS or TRACE, or such a request came with a session cookie and an `x-csrf-token` header that is missing or does not match the session.",
+        "A browser on another site sent a request with a method other than GET, HEAD, OPTIONS or TRACE, or any request to a path under `/platform`, or a request with such a method came with a session cookie and an `x-csrf-token` header that is missing or does not match the session.",
     )
 }
 
@@ -1120,8 +1313,9 @@ fn payload_too_large_response() -> ResponseBuilder {
     )
 }
 
-// A layer sends the 403 before any route runs, and every unsafe operation can return it. Routes
-// name it with `response = CrossSiteRequest`, which references the component of `document`.
+// A layer sends the 403 before any route runs, and every unsafe operation can return it, as can
+// every operation under `/platform`. Routes name it with `response = CrossSiteRequest`, which
+// references the component of `document`.
 pub(super) struct CrossSiteRequest;
 
 impl<'r> ToResponse<'r> for CrossSiteRequest {
@@ -1173,7 +1367,7 @@ impl<'r> ToResponse<'r> for Internal {
 fn database_unavailable_response() -> ResponseBuilder {
     error_response(
         ApiError::DatabaseUnavailable,
-        "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit.",
+        "PostgreSQL could not be reached or ended the connection, no pooled connection was free in time, a statement ran past its time limit, or PostgreSQL stopped the request to end a deadlock.",
     )
 }
 
@@ -1183,7 +1377,7 @@ pub(super) struct ExportUnavailable;
 impl<'r> ToResponse<'r> for ExportUnavailable {
     fn response() -> (&'r str, RefOr<OpenApiResponse>) {
         let response = error_examples_response(
-            "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or another export holds the one export slot and it did not come free in 30 seconds (`E-600003`, with `Retry-After`).",
+            "PostgreSQL could not be reached or ended the connection, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or another export holds the one export slot and it did not come free in 30 seconds (`E-600003`, with `Retry-After`).",
             [
                 (
                     "databaseUnavailable",
@@ -1208,7 +1402,7 @@ pub(super) struct StreamUnavailable;
 impl<'r> ToResponse<'r> for StreamUnavailable {
     fn response() -> (&'r str, RefOr<OpenApiResponse>) {
         let response = error_examples_response(
-            "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or the service already holds 50 open streams (`E-600004`, with `Retry-After`).",
+            "PostgreSQL could not be reached or ended the connection, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or a limit on open streams is reached: 50 in all, 10 of one tenant or 5 of one sign-in of the app (`E-600004`, with `Retry-After`).",
             [
                 (
                     "databaseUnavailable",
@@ -1242,7 +1436,7 @@ impl<'r> ToResponse<'r> for DatabaseUnavailable {
 fn not_signed_in_response() -> ResponseBuilder {
     error_response(
         ApiError::NotSignedIn,
-        "The request has no session cookie and no bearer token, or both, or its credential is unknown, of another kind, signed out, revoked or expired. A route that takes only the cookie refuses a bearer token.",
+        "The request has no session cookie and no bearer token, or both, or its credential is unknown, of another kind, signed out, revoked or expired. A route that takes only the cookie refuses a bearer token. A cashier device gets it too when the operation needs its `x-lumio-staff` header and the header is missing or does not fit.",
     )
 }
 
@@ -1350,10 +1544,32 @@ pub(super) fn constraint(error: &DbErr) -> Option<String> {
     raised_by_database(error)?.constraint().map(str::to_owned)
 }
 
+// No connection could be had, or the network or PostgreSQL ended it under a statement. SQLSTATE
+// class 08 is a connection exception, 57P01 to 57P03 are a shutdown, a crash or a start of the
+// server, and 25P03 is the idle-in-transaction timeout.
+fn database_unavailable(error: &DbErr) -> bool {
+    match error {
+        DbErr::ConnectionAcquire(_) | DbErr::Conn(_) => true,
+        DbErr::Query(RuntimeErr::SqlxError(error)) | DbErr::Exec(RuntimeErr::SqlxError(error)) => {
+            match &**error {
+                sqlx::Error::Io(_) => true,
+                sqlx::Error::Database(error) => error.code().is_some_and(|code| {
+                    code.starts_with("08")
+                        || matches!(&*code, "57P01" | "57P02" | "57P03" | "25P03")
+                }),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn database_error(error: DbErr) -> ApiError {
     match error {
-        DbErr::ConnectionAcquire(_) | DbErr::Conn(_) => {
-            tracing::warn!(%error, "database unavailable");
+        // A commit that lost its answer may be stored, so a client repeats a write with the same id
+        // (docs/contract/conventions.md, "Shared failures").
+        error if database_unavailable(&error) => {
+            tracing::error!(%error, "database unavailable");
             ApiError::DatabaseUnavailable
         }
         // A statement past its `statement_timeout` (SQLSTATE 57014), such as a report on a very
@@ -1361,6 +1577,13 @@ pub(super) fn database_error(error: DbErr) -> ApiError {
         // lower, which is what E-100004 tells a client.
         error if sqlstate(&error).as_deref() == Some("57014") => {
             tracing::error!(%error, "statement timed out");
+            ApiError::DatabaseUnavailable
+        }
+        // PostgreSQL stopped this transaction to end a deadlock (SQLSTATE 40P01), and the same
+        // request works when it is sent again. It is no `ERROR`, because every `ERROR` calls a
+        // person (docs/runbook.md, "Alerts").
+        error if sqlstate(&error).as_deref() == Some("40P01") => {
+            tracing::warn!(%error, "stopped to end a deadlock");
             ApiError::DatabaseUnavailable
         }
         error => {
@@ -1422,21 +1645,49 @@ mod tests {
         }
     }
 
+    fn query(error: sqlx::Error) -> DbErr {
+        DbErr::Query(RuntimeErr::SqlxError(Arc::new(error)))
+    }
+
     fn raised(code: &'static str) -> DbErr {
-        DbErr::Query(RuntimeErr::SqlxError(Arc::new(sqlx::Error::Database(
-            Box::new(Raised(code)),
-        ))))
+        query(sqlx::Error::Database(Box::new(Raised(code))))
+    }
+
+    fn broken() -> sqlx::Error {
+        sqlx::Error::Io(std::io::ErrorKind::UnexpectedEof.into())
     }
 
     #[test]
-    fn a_statement_that_timed_out_is_the_unavailable_database_and_any_other_failure_is_internal() {
-        assert!(matches!(
-            database_error(raised("57014")),
-            ApiError::DatabaseUnavailable
-        ));
+    fn a_timeout_and_a_deadlock_are_the_unavailable_database_and_any_other_failure_is_internal() {
+        for code in ["57014", "40P01"] {
+            assert!(matches!(
+                database_error(raised(code)),
+                ApiError::DatabaseUnavailable
+            ));
+        }
         assert!(matches!(
             database_error(raised("23505")),
             ApiError::Internal
         ));
+    }
+
+    #[test]
+    fn a_connection_that_broke_under_a_statement_is_the_unavailable_database() {
+        let errors = [
+            query(broken()),
+            DbErr::Exec(RuntimeErr::SqlxError(Arc::new(broken()))),
+            raised("08006"),
+            raised("57P01"),
+            raised("57P02"),
+            raised("57P03"),
+            raised("25P03"),
+        ];
+        for error in errors {
+            let shown = format!("{error:?}");
+            assert!(
+                matches!(database_error(error), ApiError::DatabaseUnavailable),
+                "{shown}"
+            );
+        }
     }
 }

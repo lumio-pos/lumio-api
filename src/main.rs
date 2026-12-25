@@ -1,9 +1,9 @@
 use std::{io, num::NonZeroU32, process::ExitCode, time::Duration};
 
 use lumio_api::{
-    Config, FCM_ENDPOINT, FcmClient, MailConfig, MailTransport, PhotoStorage, RESEND_ENDPOINT,
-    Runner,
-    db::{self, Database},
+    AppParts, Config, Console, FCM_ENDPOINT, FcmClient, MailConfig, MailTransport, PhotoStorage,
+    RESEND_ENDPOINT, Runner, TURNSTILE_ENDPOINT, Turnstile,
+    db::{self, Database, platform::PlatformDatabase},
 };
 use tokio::{
     net::TcpListener,
@@ -22,6 +22,10 @@ const DATABASE_MAX_CONNECTIONS: NonZeroU32 = NonZeroU32::new(6).unwrap();
 
 // Long enough for a normal request, short enough that a stalled client cannot hold a restart.
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(10);
+
+// The emails under way get this long after the drain. The two together stay under
+// TimeoutStopSec=15s of deploy/systemd/lumio-api.service, after which systemd kills the process.
+const EMAIL_WAIT: Duration = Duration::from_secs(4);
 
 // The hourly jobs start up to this long after their interval.
 const JOB_TICK: Duration = Duration::from_secs(60);
@@ -68,6 +72,13 @@ async fn serve(config: Config) -> io::Result<()> {
             MailTransport::resend(RESEND_ENDPOINT, api_key, from).map_err(io::Error::other)?
         }
     };
+    let turnstile = match config.turnstile {
+        Some(secret) => Some(Turnstile::new(TURNSTILE_ENDPOINT, secret).map_err(io::Error::other)?),
+        None => {
+            tracing::warn!("LUMIO_TURNSTILE_SECRET_KEY is not set, so sign-up has no challenge");
+            None
+        }
+    };
     let photos = config
         .photos
         .map(PhotoStorage::new)
@@ -77,6 +88,25 @@ async fn serve(config: Config) -> io::Result<()> {
         Some(account) => Some(FcmClient::new(FCM_ENDPOINT, account).map_err(io::Error::other)?),
         None => {
             tracing::warn!("LUMIO_FCM_SERVICE_ACCOUNT_FILE is not set, so push alerts are off");
+            None
+        }
+    };
+    // The shops do not need the console, so nothing here stops the API.
+    let console = match config.console {
+        Ok(Some(console)) => Some(Console {
+            origin: console.origin,
+            database: PlatformDatabase::new(db::operator_pool(
+                &console.operator_database_url,
+                "lumio-api-console",
+            )),
+            key: console.key,
+        }),
+        Ok(None) => {
+            tracing::warn!("LUMIO_CONSOLE_ORIGIN is not set, so the console of Lumio staff is off");
+            None
+        }
+        Err(error) => {
+            tracing::error!(%error, "a setting is wrong, so the console of Lumio staff is off");
             None
         }
     };
@@ -107,19 +137,23 @@ async fn serve(config: Config) -> io::Result<()> {
             tracing::error!(%error, "the job runner failed");
         }
     };
-    lumio_api::serve(
+    let served = lumio_api::serve(
         listener,
-        lumio_api::app(
+        lumio_api::app(AppParts {
             database,
-            config.web_origin,
-            mail,
-            config.pin_iterations,
-            config.min_versions,
+            web_origin: config.web_origin,
+            mail: mail.clone(),
+            turnstile,
+            pin_iterations: config.pin_iterations,
+            min_versions: config.min_versions,
             photos,
-            config.billing,
-        ),
+            billing: config.billing,
+            console,
+        }),
         shutdown,
         SHUTDOWN_DRAIN,
     )
-    .await
+    .await;
+    mail.wait_for_sends(EMAIL_WAIT).await;
+    served
 }

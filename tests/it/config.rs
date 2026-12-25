@@ -151,17 +151,26 @@ fn database_url_is_required() {
     assert!(message.contains("LUMIO_DATABASE_URL"), "{message}");
 }
 
+// A URL whose password ends the host part too early is refused as a whole, because PostgreSQL or the
+// driver would put the rest of the password in the log.
 #[test]
 fn invalid_database_url_is_rejected_without_echoing_it() {
-    let invalid = (
-        "LUMIO_DATABASE_URL",
+    for invalid in [
         "postgres://lumio_app:s3cret@db:notaport/lumio",
-    );
-    let message = Config::from_lookup(lookup_dev(&[invalid, WEB_ORIGIN]))
-        .unwrap_err()
-        .to_string();
-    assert!(message.contains("LUMIO_DATABASE_URL"), "{message}");
-    assert!(!message.contains("s3cret"), "{message}");
+        "postgres://lumio_app:/s3cret@localhost/lumio?host=/var/run/postgresql",
+        "postgres://lumio_app:12/s3cret@127.0.0.1/lumio",
+        "postgres://lumio_app:?s3cret@127.0.0.1/lumio",
+        "postgres://lumio_app:#s3cret@127.0.0.1/lumio",
+        "postgres://lumio_app:ab@cd/s3cret@127.0.0.1/lumio",
+        "postgres:/lumio_app:s3cret@127.0.0.1/lumio",
+    ] {
+        let message =
+            Config::from_lookup(lookup_dev(&[("LUMIO_DATABASE_URL", invalid), WEB_ORIGIN]))
+                .unwrap_err()
+                .to_string();
+        assert!(message.contains("LUMIO_DATABASE_URL"), "{message}");
+        assert!(!message.contains("s3cret"), "{message}");
+    }
 }
 
 #[test]
@@ -530,6 +539,35 @@ fn production_refuses_a_plain_http_web_origin_and_development_accepts_it() {
     assert!(matches!(error, ConfigError::InsecureWebOrigin), "{error:?}");
     assert!(production("https://app.lumio.test").is_ok());
     assert!(with_web_origin("http://app.lumio.test").is_ok());
+}
+
+// The other mistakes in a setting of the console are in `startup.rs`.
+#[test]
+fn production_refuses_a_plain_http_console_origin_and_development_accepts_it() {
+    let console = |environment: &'static str| {
+        Config::from_lookup(lookup(&[
+            ("LUMIO_ENV", environment),
+            DATABASE_URL,
+            WEB_ORIGIN,
+            API_KEY,
+            MAIL_FROM,
+            PHOTO_URL,
+            PHOTO_SAS,
+            ("LUMIO_CONSOLE_ORIGIN", "http://console.lumio.test"),
+            ("LUMIO_OPERATOR_DATABASE_URL", DATABASE_URL.1),
+            ("LUMIO_CONSOLE_KEY", &"5ec2e7a1".repeat(8)),
+        ]))
+        .unwrap()
+        .console
+    };
+    assert!(matches!(
+        console("production"),
+        Err(ConfigError::InsecureConsoleOrigin)
+    ));
+    assert_eq!(
+        console("development").unwrap().unwrap().origin.as_str(),
+        "http://console.lumio.test"
+    );
 }
 
 #[test]
@@ -911,4 +949,39 @@ fn debug_output_hides_the_account_number() {
     let debug = format!("{config:?}");
     assert!(!debug.contains("987654321"), "{debug}");
     assert!(!format!("{:?}", config.billing.bank).contains("987654321"));
+}
+
+#[test]
+fn the_turnstile_secret_is_optional_in_every_environment_and_never_shown() {
+    let base = [
+        DATABASE_URL,
+        WEB_ORIGIN,
+        API_KEY,
+        MAIL_FROM,
+        PHOTO_URL,
+        PHOTO_SAS,
+    ];
+    let of = |value: &'static str| {
+        let mut all = base.to_vec();
+        all.push(("LUMIO_TURNSTILE_SECRET_KEY", value));
+        Config::from_lookup(lookup(&all))
+    };
+
+    // An empty value counts as unset.
+    assert!(of("").unwrap().turnstile.is_none());
+    let unset = Config::from_lookup(lookup(&base)).unwrap();
+    assert!(unset.turnstile.is_none());
+
+    let config = of("0x4AAAA_s3cret").unwrap();
+    assert!(config.turnstile.is_some());
+    assert!(!format!("{config:?}").contains("s3cret"), "{config:?}");
+
+    for key in ["0x4_s3cret ", "0x4_s3cret\n", "0x4 s3cret", "0x4_s3crét"] {
+        let error = of(key).unwrap_err();
+        assert!(
+            matches!(error, ConfigError::InvalidTurnstileSecret),
+            "{error:?}"
+        );
+        assert!(!error.to_string().contains("s3cr"), "{error}");
+    }
 }

@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema, openapi::Schema};
 
-use super::{SaleCaller, SaleFlag, SaleStatus, flags_of, flags_schema, status_of, tenders_of};
+use super::{
+    SaleCaller, SaleFlag, SaleNames, SaleStatus, flags_of, flags_schema, status_of, tenders_of,
+};
 use crate::{
     api::{
         business_dates::filter_range,
@@ -94,14 +96,17 @@ pub(in crate::api) struct SaleSummary {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20")
     )]
     staff_id: String,
+    /// The name of the staff member now, not when the sale was made. Null when the tenant has no profile with `staffId`, and then the sale is flagged `unknown_reference`.
+    #[schema(required = true, min_length = 1, max_length = 100, examples("Siti"))]
+    staff_name: Option<String>,
     /// The till clock when the sale was paid, in UTC, to the millisecond.
     #[schema(format = DateTime, examples("2026-12-20T10:15:00.000Z"))]
     sold_at: String,
     /// The short daily order number, such as `A-017`. It is for display and is not unique.
     #[schema(examples("A-017"))]
     order_number: String,
-    /// The receipt number, made of the till code and a counter of the till.
-    #[schema(examples("A01-000412"))]
+    /// The receipt number, made of the `deviceLetter` of the till and a counter of the till that a new enrolment does not restart.
+    #[schema(examples("A-000412"))]
     receipt_number: String,
     /// The sum of the discounts of every line, in rupiah.
     #[schema(format = Int64, examples(4_000))]
@@ -128,6 +133,9 @@ pub(in crate::api) struct SaleSummary {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10")
     )]
     device_id: String,
+    /// The name of the till now, not when it made the sale.
+    #[schema(min_length = 1, max_length = 100, examples("Till A"))]
+    device_name: String,
     /// The business date of `soldAt` by the cut-off and the time zone the outlet had then. A later change of the cut-off never moves it.
     #[schema(format = Date, examples("2026-12-20"))]
     business_date: String,
@@ -142,15 +150,17 @@ fn summary_example() -> Value {
         "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
         "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
         "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+        "staffName": "Siti",
         "soldAt": "2026-12-20T10:15:00.000Z",
         "orderNumber": "A-017",
-        "receiptNumber": "A01-000412",
+        "receiptNumber": "A-000412",
         "discountAmount": 4_000,
         "taxAmount": 4_000,
         "totalAmount": 44_000,
         "tenders": [tender_summary_example()],
         "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
         "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+        "deviceName": "Till A",
         "businessDate": "2026-12-20",
         "status": "paid",
         "flags": [],
@@ -210,7 +220,7 @@ pub(in crate::api) struct SaleListQuery {
     #[param(example = "A-017")]
     order_number: Option<String>,
     /// Only the sales with this receipt number, matched whole. Needs `outletId`, or `businessDateFrom` and `businessDateTo`.
-    #[param(example = "A01-000412")]
+    #[param(example = "A-000412")]
     receipt_number: Option<String>,
     /// Only the sales in this refund state.
     #[param(inline, example = "paid")]
@@ -273,6 +283,7 @@ fn order_number_is(number: &str) -> Expr {
 fn summary_of(
     row: &sale::Model,
     tenders: Vec<sale_tender::Model>,
+    names: &SaleNames,
 ) -> Result<SaleSummary, ApiError> {
     let tenders = tenders
         .into_iter()
@@ -289,6 +300,7 @@ fn summary_of(
         id: row.id.to_string(),
         shift_id: row.shift_id.to_string(),
         staff_id: row.staff_id.to_string(),
+        staff_name: names.staff.get(&row.staff_id).cloned(),
         sold_at: utc_text(row.sold_at),
         order_number: row.order_number.clone(),
         receipt_number: row.receipt_number.clone(),
@@ -298,6 +310,7 @@ fn summary_of(
         tenders,
         outlet_id: row.outlet_id.to_string(),
         device_id: row.device_id.to_string(),
+        device_name: names.device(row)?,
         business_date: row.business_date.to_string(),
         status: status_of(row)?,
         flags: flags_of(row)?,
@@ -310,7 +323,7 @@ fn summary_of(
     operation_id = "listSales",
     tag = crate::api::SALES_TAG,
     summary = "List the sales of the outlets the caller can see",
-    description = "Returns one page of sales, newest first unless `sort` says otherwise, as the tills have pushed them. A sale is listed once its push is acknowledged, flagged or not, so a sale on a till that has not synced is missing. A user needs `sales.view` and sees the sales of the outlets the user works in. A cashier device needs no permission and sees the sales of its own outlet. An `outletId` that the caller does not work in, an unknown one included, answers 403 `E-180002`. The filters combine with and. The date filters bound `businessDate` and include both days. A sale matches `tenderId` and `tenderKind` when one of its payments matches both, and it is listed once however it was paid. `orderNumber` matches the whole number ignoring letter case, and it is not unique. `receiptNumber` matches the whole number, and several sales can have it, because it is unique per till only. Each of them needs `outletId`, or `businessDateFrom` and `businessDateTo` together, and the outlet of a device counts as `outletId`. Otherwise the call answers 400 `E-100008`, naming the parameter. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort`, `status` or `tenderKind` that is not listed answer 400 `E-100008` too. The order is `sort`, then `id` in the same direction, so sales with the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether sales follow, and `meta.nextCursor` is the `cursor` of the next page. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
+    description = "Returns one page of sales, newest first unless `sort` says otherwise, as the tills have pushed them. A sale is listed once its push is acknowledged, flagged or not, so a sale on a till that has not synced is missing. A user needs `sales.view` and sees the sales of the outlets the user works in. A cashier device needs no permission and sees the sales of its own outlet. The server does not know who is signed in on the till, so the till shows sales only to a staff member whose role has `sales.refund` or `sales.view`. An `outletId` that the caller does not work in, an unknown one included, answers 403 `E-180002`. The filters combine with and. The date filters bound `businessDate` and include both days. A sale matches `tenderId` and `tenderKind` when one of its payments matches both, and it is listed once however it was paid. `orderNumber` matches the whole number ignoring letter case, and it is not unique. `receiptNumber` matches the whole number, and several sales can have it, because it is unique per till only. Each of them needs `outletId`, or `businessDateFrom` and `businessDateTo` together, and the outlet of a device counts as `outletId`. Otherwise the call answers 400 `E-100008`, naming the parameter. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort`, `status` or `tenderKind` that is not listed answer 400 `E-100008` too. The order is `sort`, then `id` in the same direction, so sales with the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether sales follow, and `meta.nextCursor` is the `cursor` of the next page. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
     params(SaleListQuery),
     security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
@@ -385,6 +398,7 @@ pub(in crate::api) async fn list_sales(
     let select = filter_range(
         select,
         sale::Column::BusinessDate,
+        sale::Column::SoldAt,
         query.business_date_from.as_deref(),
         query.business_date_to.as_deref(),
     )?;
@@ -396,10 +410,11 @@ pub(in crate::api) async fn list_sales(
     let mut rows = select.all(&tx).await.map_err(database_error)?;
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.sold_at, row.id));
     let mut tenders = tenders_of(&tx, rows.iter().map(|row| row.id).collect()).await?;
+    let names = SaleNames::of(&tx, &rows).await?;
     tx.commit().await.map_err(database_error)?;
     let sales = rows
         .iter()
-        .map(|row| summary_of(row, tenders.remove(&row.id).unwrap_or_default()))
+        .map(|row| summary_of(row, tenders.remove(&row.id).unwrap_or_default(), &names))
         .collect::<Result<_, _>>()?;
     Ok(Json(SaleListBody::new(sales, meta)))
 }

@@ -6,17 +6,26 @@ use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::common::{
-    Reply, SignedIn, assert_error, bad_body, bearer, denied,
-    device::{KEY_B, Till},
-    fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
-    id_conflict, invalid_query, out_of_scope, query_refused, send,
-    sync::{COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, statuses, till_shop},
+    Reply, SignedIn, assert_error, bad_body, bearer, capture_logs, denied,
+    device::KEY_B,
+    fixture::{
+        Fixture, ITEMS, column, commit_later, commit_once_waiting, created, id, ingredient, item,
+        ok,
+    },
+    id_conflict, invalid_query, out_of_scope, query_refused, run, send,
+    stock::outlet_lock,
+    sync::{
+        COFFEE, Counter, Ctx, accept_tender, bill, cash_and_qris, changed, free_line, free_sale,
+        refund_body as refund, shift_path, statuses, till_shop,
+    },
+    until_waiting,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 const BREAD: u32 = 3002;
 const LATTE: u32 = 3003;
+const TEA: u32 = 3004;
 const BEANS: u32 = 3101;
 const MILK: u32 = 3102;
 const LATTE_RECIPE: u32 = 3301;
@@ -38,23 +47,12 @@ fn refund_path(n: u32) -> String {
     format!("{REFUNDS}/{}", id(8000 + n))
 }
 
-fn shift_path(n: u32) -> String {
-    format!("/shifts/{}", id(1000 + n))
-}
-
 fn not_found_sale(reply: &Reply) {
     assert_error(reply, StatusCode::NOT_FOUND, "E-400001", "_root");
 }
 
 fn not_found_refund(reply: &Reply) {
     assert_error(reply, StatusCode::NOT_FOUND, "E-400002", "_root");
-}
-
-// One till with the context of its operations and the sequence of the next one.
-struct Counter {
-    till: Till,
-    ctx: Ctx,
-    next: i64,
 }
 
 struct Shop {
@@ -127,27 +125,6 @@ async fn shop() -> Shop {
     shop
 }
 
-// A refund of sale lines, each as (line id number, quantity, stock action). The refund `n` has
-// the id `id(8000 + n)`.
-fn refund(n: u32, lines: &[(u32, i32, &str)], tender: &str, shift: Option<u32>) -> Value {
-    json!({
-        "id": id(8000 + n),
-        "reason": "customer_returned",
-        "note": null,
-        "lines": lines
-            .iter()
-            .map(|(line, quantity, action)| json!({
-                "saleLineId": id(*line),
-                "quantity": quantity,
-                "stockAction": action,
-            }))
-            .collect::<Vec<_>>(),
-        "tenderId": tender,
-        "referenceNumber": null,
-        "shiftId": shift.map(|n| id(1000 + n)),
-    })
-}
-
 impl Shop {
     // Pushes the sale as the next operation of a till and checks that it was applied.
     async fn sell(&mut self, which: usize, payload: Value) {
@@ -170,17 +147,18 @@ impl Shop {
         self.sell(0, payload).await;
     }
 
-    // The tender of the QRIS, made accepted at the first outlet.
-    async fn enable_qris(&mut self) {
-        self.f
-            .run(&format!(
-                "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
-                 select tenant_id, '{}', '{}', 5 from outlet where id = '{}'",
-                id(1),
-                self.qris,
-                id(1)
-            ))
-            .await;
+    // A stocked item with this typed cost and an opening balance of 10.
+    async fn tea(&self, cost: Value) {
+        let mut tea = item(TEA, "Teh botol");
+        tea["isStocked"] = json!(true);
+        tea["costAmount"] = cost;
+        created(&self.f.post(ITEMS, &self.owner, &tea).await);
+        let opening = json!({
+            "id": id(9), "itemId": id(TEA), "quantityDelta": "10", "reason": "opening_balance",
+            "note": null,
+        });
+        let path = format!("/outlets/{}/stock-adjustments", id(1));
+        created(&self.f.post(&path, &self.owner, &opening).await);
     }
 
     async fn refund(&self, n: u32, body: &Value) -> Reply {
@@ -303,6 +281,12 @@ async fn two_partial_refunds_never_pass_the_line_total() {
     assert_eq!(sale["refunds"].as_array().unwrap().len(), 1);
     assert_eq!(sale["refunds"][0]["id"], id(8001));
     assert_eq!(sale["refunds"][0]["totalAmount"], 22_000);
+    let listed = s.f.get(REFUNDS, &s.owner).await;
+    for row in [&sale["refunds"][0], &ok(&listed)[0]] {
+        assert_eq!(row["staffName"], first["staffName"]);
+        assert_eq!(row["tenderId"], s.cash);
+        assert_eq!(row["tenderName"], "Tunai");
+    }
 
     let second = s.refund(1, &refund(2, &line, &cash, Some(1))).await;
     assert_eq!(created(&second)["totalAmount"], 22_000);
@@ -378,6 +362,89 @@ async fn a_return_puts_the_goods_back_at_the_cost_of_the_sale_and_moves_the_aver
         ))
         .await;
     assert_eq!(refs, "t|t|t|t|t|t");
+}
+
+#[tokio::test]
+async fn a_return_below_zero_stock_keeps_the_average() {
+    let mut s = shop().await;
+    // More than the 100 in stock, then a receipt that leaves the level at -5.
+    let line = free_line(5001, 1, COFFEE, 110, None, &[]);
+    s.free(1, vec![line]).await;
+    let receipt = json!({
+        "id": id(2),
+        "reference": null,
+        "note": null,
+        "lines": [{"itemId": id(COFFEE), "quantity": "5", "unitCostAmount": "5000"}],
+    });
+    let path = format!("/outlets/{}/stock-receipts", id(1));
+    created(&s.f.post(&path, &s.owner, &receipt).await);
+
+    let body = refund(1, &[(5001, 1, "return_to_stock")], &s.cash, Some(1));
+    created(&s.refund(1, &body).await);
+    assert_eq!(s.on_hand(COFFEE).await, "-4000");
+    assert_eq!(s.average(COFFEE).await, "50000000");
+}
+
+#[tokio::test]
+async fn a_return_never_gives_an_item_its_first_average() {
+    let mut s = shop().await;
+    s.tea(json!("2800")).await;
+    s.free(1, vec![free_line(5001, 1, TEA, 2, None, &[])]).await;
+    let body = refund(1, &[(5001, 1, "return_to_stock")], &s.cash, Some(1));
+    created(&s.refund(1, &body).await);
+    assert_eq!(s.on_hand(TEA).await, "9000");
+    assert_eq!(s.average(TEA).await, "0");
+    // 2800 mixed with 8 at an average of 0 would be 311.1111.
+    s.free(2, vec![free_line(5002, 1, TEA, 1, None, &[])]).await;
+    assert_eq!(s.sale(2).await["lines"][0]["costAmount"], "2800");
+}
+
+#[tokio::test]
+async fn a_return_of_goods_with_no_known_cost_keeps_the_average() {
+    let mut s = shop().await;
+    s.tea(Value::Null).await;
+    s.free(1, vec![free_line(5001, 1, TEA, 1, None, &[])]).await;
+    assert_eq!(s.sale(1).await["lines"][0]["costAmount"], Value::Null);
+    let receipt = json!({
+        "id": id(2),
+        "reference": null,
+        "note": null,
+        "lines": [{"itemId": id(TEA), "quantity": "10", "unitCostAmount": "3000"}],
+    });
+    let path = format!("/outlets/{}/stock-receipts", id(1));
+    created(&s.f.post(&path, &s.owner, &receipt).await);
+    assert_eq!(s.average(TEA).await, "30000000");
+
+    let body = refund(1, &[(5001, 1, "return_to_stock")], &s.cash, Some(1));
+    let reply = s.refund(1, &body).await;
+    assert_eq!(created(&reply)["lines"][0]["costAmount"], Value::Null);
+    assert_eq!(s.on_hand(TEA).await, "20000");
+    assert_eq!(s.average(TEA).await, "30000000");
+}
+
+#[tokio::test]
+async fn a_return_of_goods_sold_at_a_typed_cost_keeps_the_average() {
+    let mut s = shop().await;
+    s.tea(json!("28000")).await;
+    let ten = |n: u32| vec![free_line(5000 + n, 1, TEA, 10, None, &[])];
+    s.free(1, ten(1)).await;
+    let receipt = json!({
+        "id": id(2),
+        "reference": null,
+        "note": null,
+        "lines": [{"itemId": id(TEA), "quantity": "10", "unitCostAmount": "2800"}],
+    });
+    let path = format!("/outlets/{}/stock-receipts", id(1));
+    created(&s.f.post(&path, &s.owner, &receipt).await);
+    s.free(2, ten(2)).await;
+    assert_eq!(s.on_hand(TEA).await, "0");
+
+    let body = refund(1, &[(5001, 1, "return_to_stock")], &s.cash, Some(1));
+    created(&s.refund(1, &body).await);
+    assert_eq!(s.on_hand(TEA).await, "1000");
+    assert_eq!(s.average(TEA).await, "28000000");
+    s.free(3, vec![free_line(5003, 1, TEA, 1, None, &[])]).await;
+    assert_eq!(s.sale(3).await["lines"][0]["costAmount"], "2800");
 }
 
 #[tokio::test]
@@ -481,6 +548,39 @@ async fn an_item_that_moved_no_stock_writes_no_row_and_has_no_cost() {
 }
 
 #[tokio::test]
+async fn a_refund_of_an_item_that_is_not_stocked_gives_its_cost_back() {
+    let mut s = shop().await;
+    s.f.type_cost(&s.owner, BREAD, "2800").await;
+    s.free(1, vec![free_line(5001, 1, BREAD, 3, None, &[])])
+        .await;
+    let cash = s.cash.clone();
+    for (n, quantity, action, cost) in [(1, 1, "return_to_stock", "2800"), (2, 2, "waste", "5600")]
+    {
+        let body = refund(n, &[(5001, quantity, action)], &cash, Some(1));
+        let reply = s.refund(1, &body).await;
+        assert_eq!(created(&reply)["lines"][0]["costAmount"], cost);
+        assert_eq!(s.rows(n).await, "");
+    }
+}
+
+#[tokio::test]
+async fn the_refunds_of_a_line_add_up_to_a_cost_that_does_not_divide() {
+    let mut s = shop().await;
+    s.f.type_cost(&s.owner, BREAD, "0").await;
+    // 0.003 of a coffee at 625.25 is 1.87575.
+    let option = [(COFFEE, "0.001")];
+    s.free(1, vec![free_line(5001, 1, BREAD, 3, None, &option)])
+        .await;
+    assert_eq!(s.sale(1).await["lines"][0]["costAmount"], "1.8758");
+    let cash = s.cash.clone();
+    for (n, cost) in [(1, "0.6253"), (2, "0.6252"), (3, "0.6253")] {
+        let body = refund(n, &[(5001, 1, "waste")], &cash, Some(1));
+        let reply = s.refund(1, &body).await;
+        assert_eq!(created(&reply)["lines"][0]["costAmount"], cost);
+    }
+}
+
+#[tokio::test]
 async fn two_refunds_of_the_last_unit_at_once_give_one_refund_and_one_refusal() {
     let mut s = shop().await;
     s.bill(1).await;
@@ -518,6 +618,44 @@ async fn two_refunds_of_the_last_unit_at_once_give_one_refund_and_one_refusal() 
     );
     assert_eq!(s.count("refund").await, 1);
     assert_eq!(s.on_hand(COFFEE).await, "100000");
+}
+
+// `holder` keeps the sale until the refund and then `other`, which has the stock of the outlet,
+// wait for it. So the cycle is closed when the refund gets the sale and asks for the stock, however
+// slow this test runs. PostgreSQL stops the side that looks for a cycle first, after a second, and
+// `other` looks after 10 seconds.
+#[tokio::test]
+async fn a_refund_that_is_stopped_by_a_deadlock_can_be_sent_again() {
+    let (logs, _default) = capture_logs();
+    let mut s = shop().await;
+    s.bill(1).await;
+    let body = refund(1, &[(5001, 1, "return_to_stock")], &s.cash, Some(1));
+    let before = s.totals().await;
+    let sale = format!("select 1 from sale where id = '{}' for update", sale_id(1));
+    let mut holder = s.f.hold(&sale).await;
+    let mut other = s.f.hold("set local deadlock_timeout = '10s'").await;
+    run(&mut other, &outlet_lock()).await;
+    let take_the_sale = async {
+        let mut watch = s.f.db.connect("postgres").await;
+        until_waiting(&mut watch, 1).await;
+        run(&mut other, &sale).await;
+        run(&mut other, "commit").await;
+    };
+    let (stopped, (), ()) = tokio::join!(
+        s.refund(1, &body),
+        take_the_sale,
+        commit_once_waiting(&s.f, &mut holder, 2),
+    );
+    assert_error(
+        &stopped,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "E-100004",
+        "_root",
+    );
+    // An `ERROR` sends an alert, and the client has done what is needed by sending it again.
+    assert!(!logs.text().contains(r#""level":"ERROR""#));
+    assert_eq!(s.totals().await, before);
+    created(&s.refund(1, &body).await);
 }
 
 #[tokio::test]
@@ -655,10 +793,8 @@ async fn a_cash_refund_takes_the_cash_out_of_the_shift() {
     assert_eq!(after["totalAmount"], 22_000);
     assert_eq!(after["shiftId"], id(1001));
     assert_eq!(after["lines"][0]["amount"], 22_000);
-    let movement_id: String =
-        s.f.scalar("select id::text from cash_movement where kind = 'cash_refund'")
-            .await;
-    assert_eq!(after["cashMovementId"], movement_id);
+    assert_eq!(after["cashMovementId"], id(8001));
+    assert_eq!(after["flags"], json!([]));
     assert!(!after.to_string().contains("cost"), "{after}");
 
     // Cash with no shift writes nothing.
@@ -690,7 +826,7 @@ async fn a_cash_refund_takes_the_cash_out_of_the_shift() {
         );
     }
     // A tender that is not cash needs no shift, and with one it changes no cash.
-    s.enable_qris().await;
+    accept_tender(&mut s.f, &s.qris).await;
     let body = refund(2, &[(5002, 1, "return_to_stock")], &qris, Some(1));
     let reply = s.refund(2, &body).await;
     assert_eq!(created(&reply)["shiftId"], id(1001));
@@ -703,6 +839,22 @@ async fn a_cash_refund_takes_the_cash_out_of_the_shift() {
     assert_eq!(s.shift(1).await["shift"]["expectedCash"], 66_000);
     // A shift with no cash refund reads 0 for them.
     assert_eq!(s.shift(2).await["cashBreakdown"]["cashRefunds"], 0);
+}
+
+#[tokio::test]
+async fn a_cash_refund_never_takes_the_id_of_another_movement() {
+    let mut s = shop().await;
+    s.bill(1).await;
+    let counter = &mut s.counters[0];
+    let pay_in = counter
+        .ctx
+        .movement(counter.next, 1, "pay_in", 22_000, "Change");
+    let mut body = refund(1, &[(5001, 1, "return_to_stock")], &s.cash, Some(1));
+    body["id"] = pay_in["cashMovementCreate"]["movementId"].clone();
+    ok(&s.f.push(&s.counters[0].till, &[pay_in], 0).await);
+    id_conflict(&s.refund(1, &body).await);
+    assert_eq!(s.count("refund").await, 0);
+    assert_eq!(s.sale(1).await["status"], "paid");
 }
 
 #[tokio::test]
@@ -722,7 +874,7 @@ async fn the_tender_is_one_the_outlet_accepts() {
             "tenderId",
         );
     }
-    s.enable_qris().await;
+    accept_tender(&mut s.f, &s.qris).await;
     let mut with_reference = body.clone();
     with_reference["referenceNumber"] = json!("TRF-20261221-0042");
     with_reference["note"] = json!("Wrong size");
@@ -828,8 +980,10 @@ async fn a_user_needs_the_permission_and_a_lapsed_tenant_cannot_refund() {
     let cash = s.cash.clone();
     let body = refund(1, &[(5001, 1, "return_to_stock")], &cash, Some(1));
 
-    // The role of a cashier has neither `sales.refund` nor `sales.view`, and the permission is
-    // checked before the sale is looked up.
+    // A role with neither `sales.refund` nor `sales.view`. The permission is checked before the sale
+    // is looked up.
+    s.f.run("update role set permissions = '{sales.sell}' where name = 'Cashier'")
+        .await;
     let cashier = s.f.add_staff(CASHIER_EMAIL, "Cashier", &[]).await;
     denied(&s.f.post(&refunds_path(1), &cashier, &body).await);
     denied(&s.f.post(&refunds_path(9), &cashier, &body).await);
@@ -927,11 +1081,7 @@ async fn a_cost_shows_only_to_a_user_with_the_cost_permission() {
         )
         .await,
     );
-    s.f.run(
-        "update role set permissions = array_remove(permissions, 'costs.view')
-           where name = 'Manager'",
-    )
-    .await;
+    s.f.take_from_managers("costs.view").await;
     let manager = s.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
     let f = &s.f;
     assert_eq!(
@@ -952,7 +1102,7 @@ async fn a_cost_shows_only_to_a_user_with_the_cost_permission() {
 async fn a_refund_of_an_archived_outlet_is_made() {
     let mut s = shop().await;
     s.bill(1).await;
-    s.enable_qris().await;
+    accept_tender(&mut s.f, &s.qris).await;
     let qris = s.qris.clone();
     s.f.run(&format!(
         "update outlet set archived_at = now() where id = '{}'",
@@ -974,7 +1124,7 @@ async fn refunds_are_listed_with_filters_and_a_cursor_that_survives_equal_times(
     s.bill(2).await;
     let second = bill(&s.counters[1].ctx, &s.cash, 3, 2);
     s.sell(1, second).await;
-    s.enable_qris().await;
+    accept_tender(&mut s.f, &s.qris).await;
     let (cash, qris) = (s.cash.clone(), s.qris.clone());
     let body = |n, line, quantity, tender: &str, shift, reason: &str| {
         let mut body = refund(n, &[(line, quantity, "return_to_stock")], tender, shift);

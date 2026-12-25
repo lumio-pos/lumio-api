@@ -44,6 +44,11 @@ impl FixedWindow {
         self.count += 1;
         Ok(())
     }
+
+    /// Takes one counted hit back.
+    pub(crate) fn give_back(&mut self) {
+        self.count = self.count.saturating_sub(1);
+    }
 }
 
 #[cfg(test)]

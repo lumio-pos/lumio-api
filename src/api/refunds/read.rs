@@ -1,6 +1,8 @@
 // `listRefunds` and `getRefund`, and the readers that `createRefund` and `getSale` share. A refund
 // of an outlet the caller does not work in is not found, as one of another tenant is.
 
+use std::collections::{BTreeSet, HashMap};
+
 use axum::{
     Json,
     extract::{Path, State},
@@ -14,7 +16,8 @@ use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 
 use super::{
-    Refund, RefundLine, RefundReason, RefundSummary, StockAction, refund_example, summary_example,
+    Refund, RefundFlag, RefundLine, RefundReason, RefundSummary, StockAction, refund_example,
+    summary_example,
 };
 use crate::{
     api::{
@@ -126,7 +129,32 @@ response_type!(
     "The refund does not exist, belongs to another tenant, or is in an outlet the user does not work in (`E-400002`)."
 );
 
-pub(in crate::api) fn summary_of(row: &refund::Model) -> Result<RefundSummary, ApiError> {
+/// The names that the tenders of the refunds have now.
+async fn tender_names(
+    tx: &TenantTx,
+    rows: &[refund::Model],
+) -> Result<HashMap<Uuid, String>, ApiError> {
+    if rows.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: BTreeSet<Uuid> = rows.iter().map(|row| row.tender_id).collect();
+    let tenders = tender::Entity::find()
+        .filter(tender::Column::TenantId.eq(tx.tenant_id()))
+        .filter(tender::Column::Id.is_in(ids))
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    Ok(tenders.into_iter().map(|row| (row.id, row.name)).collect())
+}
+
+fn summary_of(
+    row: &refund::Model,
+    tenders: &HashMap<Uuid, String>,
+) -> Result<RefundSummary, ApiError> {
+    let tender_name = tenders.get(&row.tender_id).ok_or_else(|| {
+        tracing::error!(refund_id = %row.id, "the tender of a refund is not there");
+        ApiError::Internal
+    })?;
     Ok(RefundSummary {
         id: row.id.to_string(),
         sale_id: row.sale_id.to_string(),
@@ -138,6 +166,14 @@ pub(in crate::api) fn summary_of(row: &refund::Model) -> Result<RefundSummary, A
         total_amount: row.total_amount,
         tax_amount: row.tax_amount,
         staff_id: row.staff_id.to_string(),
+        flags: row
+            .flags
+            .iter()
+            .map(|name| stored_name::<RefundFlag>("refund flag", name))
+            .collect::<Result<_, _>>()?,
+        staff_name: row.staff_name.clone(),
+        tender_id: row.tender_id.to_string(),
+        tender_name: tender_name.clone(),
     })
 }
 
@@ -146,17 +182,16 @@ pub(in crate::api) async fn summaries_of(
     tx: &TenantTx,
     sale_id: Uuid,
 ) -> Result<Vec<RefundSummary>, ApiError> {
-    refund::Entity::find()
+    let rows = refund::Entity::find()
         .filter(refund::Column::TenantId.eq(tx.tenant_id()))
         .filter(refund::Column::SaleId.eq(sale_id))
         .order_by_asc(refund::Column::CreatedAt)
         .order_by_asc(refund::Column::Id)
         .all(tx)
         .await
-        .map_err(database_error)?
-        .iter()
-        .map(summary_of)
-        .collect()
+        .map_err(database_error)?;
+    let tenders = tender_names(tx, &rows).await?;
+    rows.iter().map(|row| summary_of(row, &tenders)).collect()
 }
 
 #[derive(FromQueryResult)]
@@ -188,15 +223,8 @@ pub(in crate::api) async fn detail_of(
     .all(tx)
     .await
     .map_err(database_error)?;
-    let tender = tender::Entity::find_by_id((tx.tenant_id(), row.tender_id))
-        .one(tx)
-        .await
-        .map_err(database_error)?
-        .ok_or_else(|| {
-            tracing::error!(refund_id = %row.id, "the tender of a refund is not there");
-            ApiError::Internal
-        })?;
-    let summary = summary_of(&row)?;
+    let tenders = tender_names(tx, std::slice::from_ref(&row)).await?;
+    let summary = summary_of(&row, &tenders)?;
     Ok(Refund {
         id: summary.id,
         sale_id: summary.sale_id,
@@ -208,12 +236,13 @@ pub(in crate::api) async fn detail_of(
         total_amount: summary.total_amount,
         tax_amount: summary.tax_amount,
         staff_id: summary.staff_id,
+        flags: summary.flags,
         shift_id: row.shift_id.map(|id| id.to_string()),
         device_id: row.device_id.map(|id| id.to_string()),
-        staff_name: row.staff_name,
+        staff_name: summary.staff_name,
         note: row.note,
-        tender_id: row.tender_id.to_string(),
-        tender_name: tender.name,
+        tender_id: summary.tender_id,
+        tender_name: summary.tender_name,
         reference_number: row.reference_number,
         lines: lines
             .into_iter()
@@ -287,6 +316,7 @@ pub(in crate::api) async fn list_refunds(
     let select = filter_range(
         select,
         refund::Column::BusinessDate,
+        refund::Column::CreatedAt,
         query.business_date_from.as_deref(),
         query.business_date_to.as_deref(),
     )?;
@@ -296,9 +326,13 @@ pub(in crate::api) async fn list_refunds(
         .await
         .map_err(database_error)?;
     let mut rows = select.all(&tx).await.map_err(database_error)?;
-    tx.commit().await.map_err(database_error)?;
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.created_at, row.id));
-    let refunds = rows.iter().map(summary_of).collect::<Result<_, _>>()?;
+    let tenders = tender_names(&tx, &rows).await?;
+    tx.commit().await.map_err(database_error)?;
+    let refunds = rows
+        .iter()
+        .map(|row| summary_of(row, &tenders))
+        .collect::<Result<_, _>>()?;
     Ok(Json(RefundListBody::new(refunds, meta)))
 }
 
@@ -308,7 +342,7 @@ pub(in crate::api) async fn list_refunds(
     operation_id = "getRefund",
     tag = crate::api::REFUNDS_TAG,
     summary = "Get a refund with its lines",
-    description = "Returns one refund with its lines, the tender it was paid back by, and the shift and device it names. A user needs `sales.view`. A refund that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-400002`. `tenderName` is the name the tender has now, and `itemName` is the name the item had when it was sold. `costAmount` of a line is null without `costs.view`, and for a line that took no stock out when it was sold. It works when the tenant is `read_only`.",
+    description = "Returns one refund with its lines, the tender it was paid back by, and the shift and device it names. A user needs `sales.view`. A refund that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-400002`. `tenderName` is the name the tender has now, and `itemName` is the name the item had when it was sold. `costAmount` of a line is null without `costs.view`, and when the cost of the sale line is unknown. It works when the tenant is `read_only`.",
     params(("refundId" = String, Path, format = "uuid", description = "The refund.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001")),
     security(("session" = []), ("bearer" = [])),
     responses(

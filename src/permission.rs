@@ -10,6 +10,7 @@ use utoipa::{
 pub enum Permission {
     SalesSell,
     SalesManualDiscount,
+    SalesManualPrice,
     SalesView,
     SalesRefund,
     ShiftsOpen,
@@ -32,6 +33,7 @@ pub enum Permission {
     PrintersManage,
     ReportsView,
     ReportsExport,
+    ExpensesManage,
     StaffView,
     StaffManage,
     DevicesView,
@@ -46,9 +48,10 @@ pub enum Permission {
 }
 
 /// Every permission, in the order of the table in `docs/contract/roles.md`.
-pub const ALL: [Permission; 35] = [
+pub const ALL: [Permission; 37] = [
     Permission::SalesSell,
     Permission::SalesManualDiscount,
+    Permission::SalesManualPrice,
     Permission::SalesView,
     Permission::SalesRefund,
     Permission::ShiftsOpen,
@@ -71,6 +74,7 @@ pub const ALL: [Permission; 35] = [
     Permission::PrintersManage,
     Permission::ReportsView,
     Permission::ReportsExport,
+    Permission::ExpensesManage,
     Permission::StaffView,
     Permission::StaffManage,
     Permission::DevicesView,
@@ -84,6 +88,12 @@ pub const ALL: [Permission; 35] = [
     Permission::AuditView,
 ];
 
+/// The permissions a role gives: every one for the Owner role, even one added after its list was
+/// stored, and the ones it lists for any other role.
+pub(crate) fn held(is_owner: bool, listed: Vec<String>) -> Vec<String> {
+    if is_owner { all_names() } else { listed }
+}
+
 /// Whether a role holds the permission: the Owner role holds every one, even one added after its
 /// list was stored, and any other role holds the ones it lists.
 pub(crate) fn role_holds(is_owner: bool, listed: &[String], permission: Permission) -> bool {
@@ -96,6 +106,7 @@ impl Permission {
         match self {
             Self::SalesSell => "sales.sell",
             Self::SalesManualDiscount => "sales.manual-discount",
+            Self::SalesManualPrice => "sales.manual-price",
             Self::SalesView => "sales.view",
             Self::SalesRefund => "sales.refund",
             Self::ShiftsOpen => "shifts.open",
@@ -118,6 +129,7 @@ impl Permission {
             Self::PrintersManage => "printers.manage",
             Self::ReportsView => "reports.view",
             Self::ReportsExport => "reports.export",
+            Self::ExpensesManage => "expenses.manage",
             Self::StaffView => "staff.view",
             Self::StaffManage => "staff.manage",
             Self::DevicesView => "devices.view",
@@ -139,8 +151,11 @@ impl Permission {
             Self::SalesManualDiscount => {
                 "Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`."
             }
+            Self::SalesManualPrice => {
+                "Type the price of an item whose sale kind is `open_price`. Checked on the device."
+            }
             Self::SalesView => "List and read synced sales.",
-            Self::SalesRefund => "Refund a sale, in the back office or on a device that is online.",
+            Self::SalesRefund => "Refund a sale, in the back office or on a cashier device.",
             Self::ShiftsOpen => "Open a shift. Checked on the device.",
             Self::ShiftsClose => "Close a shift. Checked on the device.",
             Self::ShiftsCashMovement => {
@@ -156,7 +171,9 @@ impl Permission {
             Self::RecipesManage => "Create recipe versions.",
             Self::StockView => "Read stock levels, the ledger and counts.",
             Self::StockManage => "Record goods in, adjustments, waste and stock counts.",
-            Self::CostsView => "See cost and margin fields. Without it every cost field is null.",
+            Self::CostsView => {
+                "See cost and margin fields, and type the cost of an item. Without it every cost field is null and the net profit report is refused."
+            }
             Self::SellingSettingsView => {
                 "Read tenders, bill settings, discounts, receipt settings and printers."
             }
@@ -165,15 +182,20 @@ impl Permission {
             Self::DiscountsManage => "Create and edit preset discounts.",
             Self::ReceiptSettingsManage => "Edit receipt and order ticket settings.",
             Self::PrintersManage => "Create, edit and delete printer records of a device.",
-            Self::ReportsView => "Read sales reports and the owner dashboard.",
+            Self::ReportsView => {
+                "Read the reports of the back office and the owner dashboard. The net profit needs `costs.view` and `expenses.manage` too."
+            }
             Self::ReportsExport => "Export a report.",
+            Self::ExpensesManage => {
+                "Enter, list and delete the costs of the shop that were not paid from the drawer."
+            }
             Self::StaffView => "Read staff profiles.",
             Self::StaffManage => {
                 "Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office."
             }
             Self::DevicesView => "Read devices.",
             Self::DevicesManage => "Create enrolment codes, rename and revoke devices.",
-            Self::OutletsView => "Read outlets, legal entities and the tenant.",
+            Self::OutletsView => "Read outlets and legal entities.",
             Self::OutletsManage => {
                 "Create, edit and archive outlets and legal entities, rename the tenant."
             }
@@ -210,7 +232,7 @@ impl PartialSchema for Permission {
             .schema_type(Type::String)
             .enum_values(Some(ALL.map(Permission::name)))
             .description(Some(format!(
-                "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant.\n\n{meanings}"
+                "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant. A client skips a name it does not know.\n\n{meanings}"
             )))
             .examples(["sales.sell"])
             .into()
@@ -233,11 +255,14 @@ const MANAGER_LACKS: [Permission; 4] = [
     Permission::BillingManage,
 ];
 
-const CASHIER_HOLDS: [Permission; 4] = [
+const CASHIER_HOLDS: [Permission; 7] = [
     Permission::SalesSell,
+    Permission::SalesRefund,
     Permission::ShiftsOpen,
     Permission::ShiftsClose,
     Permission::ShiftsCashMovement,
+    Permission::StockView,
+    Permission::StockManage,
 ];
 
 /// The permission names of each template, as the sign-up function takes them.

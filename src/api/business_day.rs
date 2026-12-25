@@ -281,6 +281,26 @@ pub(in crate::api) async fn today(tx: &TenantTx, outlet_id: Uuid) -> Result<Time
     })
 }
 
+/// `today` for each of the outlets, in one read.
+pub(super) async fn todays(
+    tx: &TenantTx,
+    outlet_ids: &[Uuid],
+) -> Result<HashMap<Uuid, TimeDate>, ApiError> {
+    let rows = tx
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select o.id as outlet_id, business_date(now(), o.id) as today
+             from unnest($1::uuid[]) as o (id)",
+            [outlet_ids.to_vec().into()],
+        ))
+        .await
+        .map_err(database_error)?;
+    rows.iter()
+        .map(|row| Ok((row.try_get("", "outlet_id")?, row.try_get("", "today")?)))
+        .collect::<Result<_, sea_orm::DbErr>>()
+        .map_err(database_error)
+}
+
 /// The time zone the outlet had at an instant.
 pub(in crate::api) async fn zone_at(
     tx: &TenantTx,

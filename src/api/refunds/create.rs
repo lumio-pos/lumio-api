@@ -6,13 +6,13 @@
 // sale run one after another and the twins of one id with it, then the shift (the advisory lock and
 // the row, as a push takes them), then the outlet stock lock and the levels of the items, and last
 // the rollup rows of the sales reports (`reports::rollup`, which takes the stock lock again for a
-// refund that restocks nothing). A push of a till takes the shift and the levels in the same order
-// and never waits on a sale row, so there is no cycle in normal use. One remains: a push that holds
-// the stock lock of the outlet for a sale of one shift and then takes another open shift of the
-// same till (the flag `second_open_on_device`) against a refund that names that other shift.
-// PostgreSQL stops one of the two, and the push is retried. The refund itself is claimed after the
-// levels, because its time is read once the locks are held (`stock/ledger.rs`), and the app has no
-// right to change that time later.
+// refund that restocks nothing). A push takes the same order for one refund, but it can hold the
+// shift and the stock of an earlier operation when it waits. So two cycles remain: a push against
+// another refund of the same sale at the same moment, and a push of a till with two open shifts
+// (the flag `second_open_on_device`) that takes the second one against a refund that names it.
+// PostgreSQL stops one of the two, which answers 503 and is safe to repeat. The refund itself is
+// claimed after the levels, because its time is read once the locks are held (`stock/ledger.rs`),
+// and the app has no right to change that time later.
 
 use std::collections::HashSet;
 
@@ -23,8 +23,8 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
-    prelude::Uuid, sea_query::LockType,
+    ActiveValue::Set, ColumnTrait, Condition, EntityTrait, QueryFilter, QuerySelect, prelude::Uuid,
+    sea_query::LockType,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -32,14 +32,17 @@ use utoipa::ToSchema;
 
 use super::{
     RefundCaller, RefundReason, StockAction,
-    amounts::{self, LineFacts},
     pin::{self, StaffProof},
     read::{self, RefundBody},
-    write::{Planned, count_refunded, lock_open_shift, pay_cash, refund_tender, set_status, sum},
+    write::{
+        lock_open_shift, moves_cash, plan_lines, plan_stock, refund_tender, sold_lines,
+        store_parts, sum,
+    },
 };
 use crate::{
     api::{
         create::{self, CreateHash, Created},
+        devices::principal::usable_device,
         envelope::{Meta, capped_array_result},
         error::{
             ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge,
@@ -49,27 +52,22 @@ use crate::{
         json::ApiJson,
         rate_limit::RateLimiter,
         read_only::ensure_writable,
-        reports::rollup,
-        stock::{
-            self, Costs,
-            refunds::{self as stock_refunds, RefundedLine},
-        },
-        sync::change::stamp_cash_refund,
+        stock::{self, Costs, refunds::PlanError},
+        sync::change::{SyncEntityType, stamp_refunds},
         tenders::TenderKind,
     },
-    audit::{self, Actor},
     db::{
         Database, TenantTx,
-        entity::{refund, refund_line, sale, sale_line, staff},
+        entity::{refund, sale, sale_line},
     },
-    identity::{DeviceSession, Identity, Pin, Session},
+    identity::{DeviceSession, Identity, Person, Pin, Session},
     permission::Permission,
 };
 
 /// The most lines one refund holds.
-const LINES_MAX: usize = 200;
-const NOTE_MAX: usize = 500;
-const REFERENCE_MAX: usize = 64;
+pub(in crate::api) const LINES_MAX: usize = 200;
+pub(in crate::api) const NOTE_MAX: usize = 500;
+pub(in crate::api) const REFERENCE_MAX: usize = 64;
 
 impl CreateHash for refund::Model {
     fn create_hash(&self) -> Option<&[u8]> {
@@ -128,7 +126,7 @@ pub(in crate::api) struct RefundCreate {
     /// The reference of the pay-back, 1 to 64 characters with no blank at either end and no control character. Null or absent when there is none.
     #[schema(min_length = 1, max_length = 64, examples("TRF-20261221-0042"))]
     reference_number: Option<String>,
-    /// The open shift of the outlet of the sale that the cash leaves from. Required when the tender is cash. With another tender it is optional, and the refund then counts in the totals of that shift. From a cashier device it must be an open shift of that device.
+    /// The open shift of the outlet of the sale that the cash leaves from. Required from a cashier device, and when the tender is cash. From the back office with another tender it is optional, and the refund then counts in the totals of that shift. From a cashier device it must be an open shift of that device.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -157,7 +155,7 @@ pub(in crate::api) struct RefundLineCreate {
 
 response_examples!(
     CreateRefundInvalid,
-    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field, such as a device without `staffId` or `staffPin`, a user with either, or a `staffPin` that is not 6 digits), a path parameter is malformed (`E-100008`), a refund line names a line that is not on the sale or names one twice (`E-400003`), the tender is unknown, off, or not accepted at the outlet (`E-400005`), a cash refund names no shift (`E-400006`), or the reason is `other` and there is no note (`E-400008`). The `field` of a line names its position, such as `lines.2.saleLineId`.",
+    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field, such as a device without `staffId` or `staffPin`, a user with either, or a `staffPin` that is not 6 digits), a path parameter is malformed (`E-100008`), a refund line names a line that is not on the sale or names one twice (`E-400003`), the tender is unknown, off, or not accepted at the outlet (`E-400005`), a cash refund or a device names no shift (`E-400006`), or the reason is `other` and there is no note (`E-400008`). The `field` of a line names its position, such as `lines.2.saleLineId`.",
     [
         ("invalidBody", "The body is refused.", ApiError::InvalidBody),
         (
@@ -177,7 +175,7 @@ response_examples!(
         ),
         (
             "shiftRequired",
-            "A cash refund names no shift.",
+            "A cash refund or a device names no shift.",
             ApiError::RefundShiftRequired
         ),
         (
@@ -238,7 +236,7 @@ response_type!(
 
 response_examples!(
     CreateRefundConflict,
-    "The `id` belongs to a refund with other values (`E-100009`), a quantity is above what remains refundable (`E-400004`), or the shift is not an open shift of the outlet of the sale, or from a device not an open shift of that device (`E-400007`).",
+    "The `id` belongs to a refund with other values, or to another cash movement (`E-100009`), a quantity is above what remains refundable (`E-400004`), or the shift is not an open shift of the outlet of the sale, or from a device not an open shift of that device (`E-400007`).",
     [
         (
             "idConflict",
@@ -258,25 +256,34 @@ response_examples!(
     ]
 );
 
-struct RequestLine {
-    sale_line_id: Uuid,
-    quantity: i32,
-    action: StockAction,
+pub(in crate::api) struct RequestLine {
+    pub(in crate::api) sale_line_id: Uuid,
+    pub(in crate::api) quantity: i32,
+    pub(in crate::api) action: StockAction,
+    // What a till paid back already. None for `createRefund`, where the server works it out.
+    pub(in crate::api) paid: Option<i64>,
 }
 
 /// A refund as the body asked for it, checked for its shape and ready to run.
 pub(in crate::api) struct RefundRequest {
-    id: Uuid,
-    sale_id: Uuid,
+    values: RefundValues,
     // The staff member a device names and the PIN it typed. None from the back office.
     proof: Option<StaffProof>,
-    reason: RefundReason,
-    note: Option<String>,
-    lines: Vec<RequestLine>,
-    tender_id: Uuid,
-    reference_number: Option<String>,
-    shift_id: Option<Uuid>,
-    hash: Vec<u8>,
+}
+
+// What a refund asks for, and so what its hash covers, apart from the id.
+pub(in crate::api) struct RefundValues {
+    pub(in crate::api) id: Uuid,
+    pub(in crate::api) sale_id: Uuid,
+    // Only for a device, so the hash of a refund of the back office is the one it had before
+    // devices refunded.
+    pub(in crate::api) staff_id: Option<Uuid>,
+    pub(in crate::api) reason: RefundReason,
+    pub(in crate::api) note: Option<String>,
+    pub(in crate::api) lines: Vec<RequestLine>,
+    pub(in crate::api) tender_id: Uuid,
+    pub(in crate::api) reference_number: Option<String>,
+    pub(in crate::api) shift_id: Option<Uuid>,
 }
 
 impl RefundRequest {
@@ -318,6 +325,7 @@ impl RefundRequest {
                 sale_line_id,
                 quantity: line.quantity,
                 action: line.stock_action,
+                paid: None,
             });
         }
         let tender_id = body_uuid(&body.tender_id, "tenderId")?;
@@ -327,27 +335,28 @@ impl RefundRequest {
             .shift_id
             .map(|raw| body_uuid(&raw, "shiftId"))
             .transpose()?;
-        let mut request = Self {
-            id,
-            sale_id,
+        Ok(Self {
+            values: RefundValues {
+                id,
+                sale_id,
+                staff_id: proof.as_ref().map(|proof| proof.staff_id),
+                reason: body.reason,
+                note,
+                lines,
+                tender_id,
+                reference_number,
+                shift_id,
+            },
             proof,
-            reason: body.reason,
-            note,
-            lines,
-            tender_id,
-            reference_number,
-            shift_id,
-            hash: Vec::new(),
-        };
-        request.hash = request.hash_of();
-        Ok(request)
+        })
     }
+}
 
-    // The values that the hash covers, with the lines in ascending order of sale line, so the order
-    // of the body does not make another refund. The staff member is in it only for a device, so the
-    // hash of a refund of the back office is the one it had before devices refunded. The PIN never
-    // is: it proves who asks and is not a value of the refund.
-    fn hash_of(&self) -> Vec<u8> {
+impl RefundValues {
+    // The lines go in ascending order of sale line, so the order of the body does not make another
+    // refund. The PIN is never here: it proves who asks and is not a value of the refund. Nor is
+    // the amount a till paid back, so the push of a refund that `createRefund` made repeats it.
+    pub(in crate::api) fn hash(&self) -> Vec<u8> {
         let mut lines: Vec<&RequestLine> = self.lines.iter().collect();
         lines.sort_by_key(|line| line.sale_line_id);
         let mut values = json!({
@@ -366,8 +375,8 @@ impl RefundRequest {
                 }))
                 .collect::<Vec<Value>>(),
         });
-        if let Some(proof) = &self.proof {
-            values["staffId"] = json!(proof.staff_id.to_string());
+        if let Some(staff_id) = self.staff_id {
+            values["staffId"] = json!(staff_id.to_string());
         }
         create::hash(&values)
     }
@@ -412,50 +421,13 @@ fn staff_proof(
     Ok(Some(StaffProof { staff_id, pin }))
 }
 
-/// Who refunds: the staff member, the name the profile has now, and the device when a staff member
-/// refunds on one.
-pub(in crate::api) struct Refunder {
-    pub(in crate::api) staff_id: Uuid,
-    pub(in crate::api) staff_name: String,
-    pub(in crate::api) device_id: Option<Uuid>,
-}
-
-impl Refunder {
-    fn actor(&self) -> Actor {
-        match self.device_id {
-            Some(device_id) => Actor::StaffOnDevice {
-                staff_id: self.staff_id,
-                device_id,
-            },
-            None => Actor::Staff(self.staff_id),
-        }
-    }
-
-    // The name is kept on the refund, so a later rename leaves it.
-    async fn user(tx: &TenantTx, session: &Session) -> Result<Self, ApiError> {
-        let staff = staff::Entity::find_by_id((tx.tenant_id(), session.staff_id))
-            .one(tx)
-            .await
-            .map_err(database_error)?
-            .ok_or_else(|| {
-                tracing::error!(staff_id = %session.staff_id, "the staff member of a session is not there");
-                ApiError::Internal
-            })?;
-        Ok(Self {
-            staff_id: staff.id,
-            staff_name: staff.name,
-            device_id: None,
-        })
-    }
-}
-
 #[utoipa::path(
     post,
     path = "/sales/{saleId}/refunds",
     operation_id = "createRefund",
     tag = crate::api::REFUNDS_TAG,
     summary = "Refund part or all of a sale",
-    description = "Pays back the lines of one sale by one tender, in one step. The back office calls it with `sales.refund`, for a sale of an outlet the user works in, an archived one included. A cashier device that is online calls it for a sale of its own outlet, and then `staffId` and `staffPin` name and prove the staff member, whose role needs `sales.refund`. The back office sends neither. For a device the checks run in this order: the shape of the body, the state of the device and of the tenant, the PIN, the staff member, then every other rule. A wrong PIN counts whatever else the refund is refused for, and a profile that does not exist, has no PIN or does not work in the outlet is not told apart from one (403 `E-160005`). The fifth wrong PIN in a row locks the profile for 15 minutes and the tenth until a manager sets a new PIN, and a locked profile answers 403 `E-160006` even for the right PIN. Too many checks from one device answer 429 `E-100007` or `E-110009`, and nothing is counted. The `id` is the id of the refund. Each line names a sale line, a whole `quantity` and a `stockAction`, and the server works out the amount: the line total times the units refunded over the units sold, rounded half up, so the refunds of one line never add up to more than the line total and the last unit takes the rest. A line that was free pays back 0 and can still go back to stock. The tax inside the amount follows from it. `tenderId` is a tender that is on and accepted at the outlet of the sale, which need not be the one the sale was paid with. Cash needs a `shiftId`, an open shift of that outlet, and the cash is taken out of it so its expected cash falls and a cash movement of the kind `cash_refund` is listed for it. From a device the shift must be an open shift of that device, and the device gets the movement with its next pull, not in this answer. Another tender takes a `shiftId` only if the refund should count in that shift. `reason` is `customer_returned`, `wrong_item`, `quality_issue`, `cashier_error` or `other`, and `other` needs a `note`. Each line goes back to stock or is written off as waste, and `costAmount` shows the cost only to a user with `costs.view`, never to a device. The status of the sale becomes `partially_refunded` or `refunded`, and `refundedQuantity` and `refundedAmount` of its lines go up. A line is named once, and a quantity above what remains answers 409 `E-400004` on `lines.<n>.quantity`. A line that is not on the sale answers 400 `E-400003` on `lines.<n>.saleLineId`, a tender that cannot be used 400 `E-400005`, a cash refund without a shift 400 `E-400006`, a shift that is unknown, closed, of another outlet or, from a device, of another device 409 `E-400007`, and `other` without a note 400 `E-400008`. A tenant in `read_only` answers 403 `E-100010`. Nothing of the refund is written when a rule fails, but the count of a PIN stays. A repeat of the same `id` with the same values answers 200 with the stored refund and changes nothing, and from a device it needs the right PIN again. The same `id` with other values, or for another sale, or another `staffId`, answers 409 `E-100009`. The write is recorded as `refund.create`, without any cost, and never with a PIN.",
+    description = "Pays back the lines of one sale by one tender, in one step. The back office calls it with `sales.refund`, for a sale of an outlet the user works in, an archived one included. A cashier device does not need it: it records every refund as `refund.create` of `pushOperations`, with and without internet and without a PIN. One that checks a PIN with the server may call it first, online and for a sale of its own outlet, and then `staffId` and `staffPin` name and prove the staff member, whose role needs `sales.refund`. The back office sends neither. For a device the checks run in this order: the shape of the body, the state of the device and of the tenant, the PIN, the staff member, then every other rule. A wrong PIN counts whatever else the refund is refused for, and a profile that does not exist, has no PIN or does not work in the outlet is not told apart from one (403 `E-160005`). The fifth wrong PIN in a row locks the profile for 15 minutes and the tenth until a manager sets a new PIN, and a locked profile answers 403 `E-160006` even for the right PIN. Too many checks from one device answer 429 `E-100007` or `E-110009`, and nothing is counted. The `id` is the id of the refund. Each line names a sale line, a whole `quantity` and a `stockAction`, and the server works out the amount: the line total times all units refunded so far, these included, over the units sold, rounded half up, less the `refundedAmount` of the line, so the refunds of one line add up to the line total exactly. A line that was free pays back 0 and can still go back to stock. The tax inside the amount follows from it. `tenderId` is a tender that is on and accepted at the outlet of the sale, which need not be the one the sale was paid with. Cash needs a `shiftId`, an open shift of that outlet, and the cash is taken out of it so its expected cash falls and a cash movement of the kind `cash_refund`, with the id of the refund, is listed for it. From a device the shift must be an open shift of that device, and the device gets the movement with its next pull, not in this answer. The device that made the sale gets the refund, whatever the tender, with its next pull as `saleRefund`. The till pulls right after a cash refund it made and, while online, before it shows the difference at a close. A till that called it queues `refund.create` with the same `id` and values after a 200 or 201, and when no answer or a 5xx came. An answer from 400 to 499 is a no, so nothing is paid back and nothing is queued, except a 429, after which the till waits, and a 401, after which it refreshes its token. After both it sends the same call again. The same refund by both ways is stored once and takes the cash once. A device names its shift for every tender, and the back office names one for another tender only if the refund should count in that shift. `reason` is `customer_returned`, `wrong_item`, `quality_issue`, `cashier_error` or `other`, and `other` needs a `note`. Each line goes back to stock or is written off as waste, and `costAmount` shows the cost only to a user with `costs.view`, never to a device. The status of the sale becomes `partially_refunded` or `refunded`, and `refundedQuantity` and `refundedAmount` of its lines go up. A line is named once, and a quantity above what remains answers 409 `E-400004` on `lines.<n>.quantity`. A line that is not on the sale answers 400 `E-400003` on `lines.<n>.saleLineId`, a tender that cannot be used 400 `E-400005`, a missing `shiftId` 400 `E-400006`, a shift that is unknown, closed, of another outlet or, from a device, of another device 409 `E-400007`, and `other` without a note 400 `E-400008`. A shift that the back office closed counts as closed, and no pull tells the till: the cashier closes it on the till and opens a new one. A tenant in `read_only` answers 403 `E-100010`. Nothing of the refund is written when a rule fails, but the count of a PIN stays. A repeat of the same `id` with the same values answers 200 with the stored refund and changes nothing, and from a device it needs the right PIN again. The same `id` with other values, or for another sale, or another `staffId`, or the `id` of another cash movement, answers 409 `E-100009`. The write is recorded as `refund.create`, without any cost, and never with a PIN.",
     params(("saleId" = String, Path, format = "uuid", description = "The sale to refund.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01")),
     request_body(
         content = RefundCreate,
@@ -521,9 +493,8 @@ async fn by_user(
     let tx = TenantTx::begin(database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    let refunder = Refunder::user(&tx, session).await?;
     let scope = session.outlet_filter(sale::Column::OutletId);
-    let created = refund_sale(&tx, &refunder, scope, request).await?;
+    let created = refund_sale(&tx, session, scope, request).await?;
     finish(tx, created, Costs::of(session)).await
 }
 
@@ -545,7 +516,7 @@ async fn by_device(
     let tx = TenantTx::begin(database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    pin::ensure_device_usable(&tx, session).await?;
+    usable_device(&tx, session).await?;
     let refunder = pin::refunder(&tx, session, proof.staff_id).await?;
     let scope = Condition::all().add(sale::Column::OutletId.eq(session.outlet_id));
     let created = refund_sale(&tx, &refunder, scope, request).await?;
@@ -568,41 +539,37 @@ async fn finish(
 
 /// Refunds the lines of a sale in the open transaction `tx`, for `refunder`, if the sale is in
 /// `scope`. The caller has checked who may refund and commits afterwards. The audit entry and the
-/// stamp of the cash refund are the last writes, in that order.
+/// stamp of the refund are the last writes, in that order.
 pub(in crate::api) async fn refund_sale(
     tx: &TenantTx,
-    refunder: &Refunder,
+    refunder: &Person,
     scope: Condition,
     request: &RefundRequest,
 ) -> Result<Created<refund::Model>, Response> {
     ensure_writable(tx).await?;
+    let values = &request.values;
+    let hash = values.hash();
     // The lock serialises every refund of the sale, and so the twins of one id.
-    let sale = sale::Entity::find_by_id((tx.tenant_id(), request.sale_id))
+    let sale = sale::Entity::find_by_id((tx.tenant_id(), values.sale_id))
         .filter(scope)
         .lock(LockType::NoKeyUpdate)
         .one(tx)
         .await
         .map_err(database_error)?
         .ok_or(ApiError::SaleNotFound)?;
-    if let Some(stored) = create::find::<refund::Entity>(tx, request.id, &request.hash).await? {
+    if let Some(stored) = create::find::<refund::Entity>(tx, values.id, &hash).await? {
         return Ok(Created::Repeat(stored));
     }
 
-    let sold = sale_line::Entity::find()
-        .filter(sale_line::Column::TenantId.eq(tx.tenant_id()))
-        .filter(sale_line::Column::SaleId.eq(sale.id))
-        .order_by_asc(sale_line::Column::Position)
-        .order_by_asc(sale_line::Column::Id)
-        .all(tx)
-        .await
-        .map_err(database_error)?;
-    let chosen = choose_lines(request, &sold)?;
-    let kind = refund_tender(tx, sale.outlet_id, request.tender_id).await?;
-    let is_cash = matches!(kind, TenderKind::Cash);
-    if is_cash && request.shift_id.is_none() {
+    let sold = sold_lines(tx, sale.id).await.map_err(database_error)?;
+    let chosen = choose_lines(values, &sold)?;
+    let kind = refund_tender(tx, sale.outlet_id, values.tender_id).await?;
+    // The `refund.create` with which a till repeats its refund always names a shift.
+    let needs_shift = matches!(kind, TenderKind::Cash) || refunder.device_id.is_some();
+    if needs_shift && values.shift_id.is_none() {
         return Err(ApiError::RefundShiftRequired.into());
     }
-    if let Some(shift_id) = request.shift_id {
+    if let Some(shift_id) = values.shift_id {
         lock_open_shift(tx, sale.outlet_id, shift_id, refunder.device_id).await?;
     }
     ensure_remaining(&chosen, &sold)?;
@@ -610,135 +577,66 @@ pub(in crate::api) async fn refund_sale(
     let planned = plan_lines(&sale, &sold, &chosen);
     let total_amount = sum(planned.iter().map(|line| line.amount))?;
     let tax_amount = sum(planned.iter().map(|line| line.tax))?;
-    let stock = stock_refunds::plan(
-        tx,
-        sale.outlet_id,
-        sale.id,
-        &planned
-            .iter()
-            .map(|line| RefundedLine {
-                id: line.row.id,
-                position: line.row.position,
-                sold: line.row.quantity,
-                refunded: line.row.refunded_quantity,
-                quantity: line.quantity,
-                action: line.action,
-            })
-            .collect::<Vec<_>>(),
-    )
-    .await?;
+    let stock = plan_stock(tx, &sale, &planned)
+        .await
+        .map_err(|error| match error {
+            PlanError::TooBig => ApiError::Internal,
+            PlanError::Database(error) => database_error(error),
+        })?;
     let clock = stock::clock(tx, sale.outlet_id).await?;
 
     let header = refund::ActiveModel {
         tenant_id: Set(tx.tenant_id()),
-        id: Set(request.id),
+        id: Set(values.id),
         sale_id: Set(sale.id),
         outlet_id: Set(sale.outlet_id),
         business_date: Set(clock.business_date),
         created_at: Set(clock.at),
-        reason: Set(request.reason.name().to_owned()),
-        note: Set(request.note.clone()),
-        tender_id: Set(request.tender_id),
+        reason: Set(values.reason.name().to_owned()),
+        note: Set(values.note.clone()),
+        tender_id: Set(values.tender_id),
         kind: Set(kind.name().to_owned()),
-        reference_number: Set(request.reference_number.clone()),
+        reference_number: Set(values.reference_number.clone()),
         total_amount: Set(total_amount),
         tax_amount: Set(tax_amount),
         staff_id: Set(refunder.staff_id),
         staff_name: Set(refunder.staff_name.clone()),
-        shift_id: Set(request.shift_id),
+        shift_id: Set(values.shift_id),
         device_id: Set(refunder.device_id),
-        create_hash: Set(request.hash.clone()),
+        flags: Set(Vec::new()),
+        create_hash: Set(hash.clone()),
     };
-    let stored =
-        match create::insert::<refund::Entity>(tx, request.id, header, &request.hash).await? {
-            Created::New(stored) => stored,
-            // Not reached today: the sale lock above has serialised the twins of one sale, and a twin
-            // on another sale has another hash. It stays because `insert` can answer it.
-            repeat @ Created::Repeat(_) => return Ok(repeat),
-        };
-
-    refund_line::Entity::insert_many(planned.iter().map(|line| refund_line::ActiveModel {
-        tenant_id: Set(tx.tenant_id()),
-        refund_id: Set(request.id),
-        sale_id: Set(sale.id),
-        sale_line_id: Set(line.row.id),
-        quantity: Set(line.quantity),
-        amount: Set(line.amount),
-        tax_amount: Set(line.tax),
-        stock_action: Set(line.action.name().to_owned()),
-        cost_e4: Set(stock.line_cost(line.row.id)),
-    }))
-    .exec_without_returning(tx)
-    .await
-    .map_err(database_error)?;
-    stock
-        .write(
-            tx,
-            &stock_refunds::Stamp {
-                outlet_id: sale.outlet_id,
-                sale_id: sale.id,
-                refund_id: request.id,
-                staff_id: refunder.staff_id,
-            },
-            &clock,
-        )
-        .await?;
-    count_refunded(tx, sale.id, &planned).await?;
-    set_status(tx, sale.id).await?;
-    let cash_movement_id = match request.shift_id {
-        Some(shift_id) if is_cash && total_amount > 0 => {
-            Some(pay_cash(tx, shift_id, total_amount, refunder.staff_id, &clock).await?)
-        }
-        _ => None,
+    let stored = match create::insert::<refund::Entity>(tx, values.id, header, &hash).await? {
+        Created::New(stored) => stored,
+        // Not reached today: the sale lock above has serialised the twins of one sale, and a twin
+        // on another sale has another hash. It stays because `insert` can answer it.
+        repeat @ Created::Repeat(_) => return Ok(repeat),
     };
-    // The refund counts on its own business date, which is the one of the clock and may be a later
-    // date than the sale's. A repeat of a refund returned before any write above.
-    rollup::add_refund(
-        tx,
-        sale.outlet_id,
-        clock.business_date,
-        total_amount,
-        tax_amount,
-    )
-    .await
-    .map_err(database_error)?;
 
-    let after = audit_after(
-        &sale,
-        request,
-        kind,
-        (total_amount, tax_amount),
-        &planned,
-        cash_movement_id,
-    );
-    audit::record(
-        tx,
-        refunder.actor(),
-        "refund.create",
-        "refund",
-        request.id,
-        None,
-        Some(after),
-    )
-    .await
-    .map_err(database_error)?;
-    // The till that owns the shift learns the cash from its pull. The stamp takes the version of
-    // the tenant and holds it to the commit, so nothing is written after it.
-    if let Some(movement_id) = cash_movement_id {
-        stamp_cash_refund(tx, movement_id, sale.outlet_id)
-            .await
-            .map_err(database_error)?;
+    if !store_parts(tx, &stored, &planned, &stock, refunder.actor())
+        .await
+        .map_err(database_error)?
+    {
+        return Err(ApiError::IdConflict.into());
     }
+    // The till of the sale learns the refund from its pull, and the till that owns the shift the
+    // cash. The stamp takes the version of the tenant and holds it to the commit, so nothing is
+    // written after it.
+    let mut pulled = vec![(SyncEntityType::SaleRefund, stored.id, sale.outlet_id)];
+    if moves_cash(&stored) {
+        pulled.push((SyncEntityType::CashRefund, stored.id, sale.outlet_id));
+    }
+    stamp_refunds(tx, &pulled).await.map_err(database_error)?;
     Ok(Created::New(stored))
 }
 
 // The line of the sale that each line of the body names, with its place in `sold`. A name that is
 // not on the sale is told by its position in the body.
 fn choose_lines<'a>(
-    request: &'a RefundRequest,
+    values: &'a RefundValues,
     sold: &[sale_line::Model],
 ) -> Result<Vec<(usize, &'a RequestLine)>, Response> {
-    request
+    values
         .lines
         .iter()
         .enumerate()
@@ -769,86 +667,6 @@ fn ensure_remaining(
     Ok(())
 }
 
-impl From<&sale_line::Model> for LineFacts {
-    fn from(row: &sale_line::Model) -> Self {
-        Self {
-            id: row.id,
-            position: row.position,
-            quantity: row.quantity,
-            is_taxed: row.tax_rate_bp.is_some(),
-            net_amount: row.net_amount,
-            total_amount: row.total_amount,
-        }
-    }
-}
-
-// What each chosen line pays back and the tax inside it. It reads no row, and the tax of a line
-// follows from every line of the sale.
-fn plan_lines<'a>(
-    sale: &sale::Model,
-    sold: &'a [sale_line::Model],
-    chosen: &[(usize, &RequestLine)],
-) -> Vec<Planned<'a>> {
-    let facts: Vec<LineFacts> = sold.iter().map(LineFacts::from).collect();
-    let taxes = amounts::line_taxes(&facts, sale.is_tax_inclusive, sale.tax_amount);
-    chosen
-        .iter()
-        .map(|(at, line)| {
-            let row = &sold[*at];
-            let share = amounts::share(
-                &facts[*at],
-                taxes[*at],
-                row.refunded_quantity,
-                line.quantity,
-            );
-            Planned {
-                row,
-                quantity: line.quantity,
-                action: line.action,
-                amount: share.amount,
-                tax: share.tax,
-            }
-        })
-        .collect()
-}
-
-// What the audit entry keeps of a refund: no cost, and the cash movement only when one was
-// written.
-fn audit_after(
-    sale: &sale::Model,
-    request: &RefundRequest,
-    kind: TenderKind,
-    (total_amount, tax_amount): (i64, i64),
-    planned: &[Planned<'_>],
-    cash_movement_id: Option<Uuid>,
-) -> Value {
-    let mut after = json!({
-        "saleId": sale.id.to_string(),
-        "outletId": sale.outlet_id.to_string(),
-        "tenderId": request.tender_id.to_string(),
-        "kind": kind.name(),
-        "shiftId": request.shift_id.map(|id| id.to_string()),
-        "reason": request.reason.name(),
-        "note": request.note,
-        "referenceNumber": request.reference_number,
-        "totalAmount": total_amount,
-        "taxAmount": tax_amount,
-        "lines": planned
-            .iter()
-            .map(|line| json!({
-                "saleLineId": line.row.id.to_string(),
-                "quantity": line.quantity,
-                "amount": line.amount,
-                "stockAction": line.action.name(),
-            }))
-            .collect::<Vec<Value>>(),
-    });
-    if let Some(id) = cash_movement_id {
-        after["cashMovementId"] = json!(id.to_string());
-    }
-    after
-}
-
 #[cfg(test)]
 mod tests {
     use utoipa::PartialSchema;
@@ -871,27 +689,65 @@ mod tests {
             sale_line_id: Uuid::from_u128(number),
             quantity: 1,
             action: StockAction::Waste,
+            paid: None,
         };
-        let request = |lines| {
-            let mut request = RefundRequest {
+        let hash = |lines| {
+            RefundValues {
                 id: Uuid::from_u128(1),
                 sale_id: Uuid::from_u128(2),
-                proof: None,
+                staff_id: None,
                 reason: RefundReason::WrongItem,
                 note: None,
                 lines,
                 tender_id: Uuid::from_u128(3),
                 reference_number: None,
                 shift_id: None,
-                hash: Vec::new(),
-            };
-            request.hash = request.hash_of();
-            request.hash
+            }
+            .hash()
         };
         assert_eq!(
-            request(vec![line(10), line(11)]),
-            request(vec![line(11), line(10)])
+            hash(vec![line(10), line(11)]),
+            hash(vec![line(11), line(10)])
         );
-        assert_ne!(request(vec![line(10)]), request(vec![line(11)]));
+        assert_ne!(hash(vec![line(10)]), hash(vec![line(11)]));
+    }
+
+    // The hash is stored with a refund, so another one would answer a repeat of it with a conflict.
+    #[test]
+    fn the_hash_of_a_refund_is_the_one_stored_before() {
+        let line = |number: u128, quantity, action| RequestLine {
+            sale_line_id: Uuid::from_u128(number),
+            quantity,
+            action,
+            paid: None,
+        };
+        let hex = |staff_id| {
+            RefundValues {
+                id: Uuid::from_u128(1),
+                sale_id: Uuid::from_u128(2),
+                staff_id,
+                reason: RefundReason::Other,
+                note: Some("The cup was cracked".to_owned()),
+                lines: vec![
+                    line(11, 2, StockAction::Waste),
+                    line(10, 1, StockAction::ReturnToStock),
+                ],
+                tender_id: Uuid::from_u128(3),
+                reference_number: Some("TRF-1".to_owned()),
+                shift_id: Some(Uuid::from_u128(5)),
+            }
+            .hash()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+        };
+        assert_eq!(
+            hex(None),
+            "23826538556a750091d7c1269e53e648717520fad0679adc248587bb05669968"
+        );
+        assert_eq!(
+            hex(Some(Uuid::from_u128(4))),
+            "1aacb5a410b4edcc7d88a292e2f238e421ee7e54bb3495bb2244c9e21fcb550b"
+        );
     }
 }

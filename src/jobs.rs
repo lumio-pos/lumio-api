@@ -100,7 +100,8 @@ impl Runner {
     }
 
     /// The hourly purge of expired credentials, registrations, invitations, enrolment codes, sync
-    /// tombstones, and the push tokens of ended sign-ins and the alerts a day old.
+    /// tombstones, the push tokens of ended sign-ins and the alerts a day old, and the entries of
+    /// the log of Lumio staff after 3 years.
     pub fn purge(database: Database) -> Self {
         Self::new(database, purge::jobs())
     }
@@ -145,7 +146,9 @@ impl Runner {
             if scheduled.next_due > started {
                 continue;
             }
-            scheduled.next_due = started + scheduled.job.interval;
+            // One interval after the run was due, not after its start. The jobs before it delay the
+            // start, and counted from there the next run would miss its tick.
+            scheduled.next_due = (scheduled.next_due + scheduled.job.interval).max(started);
             reports.push(run(&self.database, &scheduled.job, started).await);
         }
         reports

@@ -13,6 +13,7 @@ use std::{
 use axum::{
     Router,
     body::{Body, Bytes},
+    extract::DefaultBodyLimit,
     extract::State,
     http::{HeaderMap, Method, StatusCode, Uri, header},
     response::Response,
@@ -102,7 +103,9 @@ impl BlobStandIn {
         let blobs = Arc::new(Mutex::new(Blobs::default()));
         let router = Router::new()
             .fallback(blob_endpoint)
-            .with_state(blobs.clone());
+            .with_state(blobs.clone())
+            // A blob may be larger than the 2 MB that axum reads by default.
+            .layer(DefaultBodyLimit::disable());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let container_url = format!("http://{}/{CONTAINER}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await });

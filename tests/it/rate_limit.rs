@@ -8,17 +8,21 @@ use serde_json::{Value, json};
 use crate::common::{
     self, ACCEPT_INVITATION, APP_SIGN_IN, BROWSER_ERRORS, CHANGE, CONFIRM, EMAIL, ENROL_DEVICE,
     Inbox, REFRESH, REFRESH_DEVICE, REQUEST_RESET, RESET, Reply, SIGN_IN, START, TestDb, app,
-    app_with_inbox, assert_error, assert_ok, from_peer, http_client, post_json, send,
-    unreachable_database,
+    app_with_inbox, assert_error, assert_ok, from_peer, http_client,
+    platform::{COMPLETE_SETUP, CONSOLE_HOST, PLATFORM_SIGN_IN, START_SETUP},
+    post_json, send, unreachable_database,
 };
 
 const SHOP: &str = "203.0.113.7:50000";
 const OTHER_SHOP: &str = "203.0.113.8:50000";
 const CADDY: &str = "127.0.0.1:50000";
 
-// A body that every route turns away before it reaches the database, so these tests need none.
+// A body that every route turns away before it reaches the database, so these tests need none. Only
+// the routes of the console look at the host.
 fn post(path: &str, peer: &str, extra: &[(&str, &str)]) -> Request<Body> {
-    let mut builder = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+    let mut builder = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::HOST, CONSOLE_HOST);
     for (name, value) in extra {
         builder = builder.header(*name, *value);
     }
@@ -49,7 +53,7 @@ fn assert_rate_limited(reply: &Reply) {
 }
 
 #[tokio::test]
-async fn the_request_after_the_limit_gets_429_on_each_of_the_twelve_routes() {
+async fn the_request_after_the_limit_gets_429_on_each_route() {
     let routes = [
         (START, 20),
         (CONFIRM, 20),
@@ -63,12 +67,29 @@ async fn the_request_after_the_limit_gets_429_on_each_of_the_twelve_routes() {
         (ENROL_DEVICE, 20),
         (REFRESH_DEVICE, 300),
         (BROWSER_ERRORS, 30),
+        (PLATFORM_SIGN_IN, 20),
+        (START_SETUP, 20),
+        (COMPLETE_SETUP, 20),
     ];
     for (path, limit) in routes {
         let app = app(unreachable_database());
         hit_times(&app, path, SHOP, limit).await;
         assert_rate_limited(&hit(&app, path, SHOP).await);
     }
+}
+
+#[tokio::test]
+async fn the_openapi_document_is_given_30_times_to_an_address() {
+    let app = app(unreachable_database());
+    let ask = async |peer: &str| {
+        let request = Request::get("/openapi.json").body(Body::empty()).unwrap();
+        send(&app, from_peer(request, peer)).await
+    };
+    for n in 1..=30 {
+        assert_eq!(ask(SHOP).await.status, StatusCode::OK, "request {n}");
+    }
+    assert_rate_limited(&ask(SHOP).await);
+    assert_eq!(ask(OTHER_SHOP).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -100,6 +121,14 @@ async fn routes_of_one_group_share_a_budget() {
     assert_rate_limited(&hit(&app, REQUEST_RESET, SHOP).await);
     assert_rate_limited(&hit(&app, CHANGE, SHOP).await);
     assert_rate_limited(&hit(&app, ACCEPT_INVITATION, SHOP).await);
+
+    let app = common::app(unreachable_database());
+    hit_times(&app, START_SETUP, SHOP, 7).await;
+    hit_times(&app, COMPLETE_SETUP, SHOP, 7).await;
+    hit_times(&app, PLATFORM_SIGN_IN, SHOP, 6).await;
+    for path in [START_SETUP, COMPLETE_SETUP, PLATFORM_SIGN_IN] {
+        assert_rate_limited(&hit(&app, path, SHOP).await);
+    }
 }
 
 #[tokio::test]
@@ -352,6 +381,29 @@ async fn the_fourth_start_for_one_address_in_an_hour_answers_the_same_and_does_n
 
     // Another address is unaffected.
     assert_ok(&post_json(&f.app, START, json!({"email": "budi@warungbudi.example"})).await);
+    f.inbox.code().await;
+}
+
+#[tokio::test]
+async fn a_start_that_fails_or_sends_nothing_does_not_spend_the_budget_of_the_address() {
+    let mut f = Fixture::new().await;
+    f.run("revoke execute on function identity_start_registration(text, text) from lumio_app")
+        .await;
+    for _ in 0..3 {
+        let reply = post_json(&f.app, START, json!({"email": EMAIL})).await;
+        assert!(reply.status.is_server_error(), "{}", reply.body);
+    }
+    f.run("grant execute on function identity_start_registration(text, text) to lumio_app")
+        .await;
+
+    // Three taps inside 2 minutes send one code.
+    for _ in 0..3 {
+        assert_ok(&post_json(&f.app, START, json!({"email": EMAIL})).await);
+    }
+    f.inbox.code().await;
+    f.inbox.assert_empty().await;
+    f.age().await;
+    assert_ok(&post_json(&f.app, START, json!({"email": EMAIL})).await);
     f.inbox.code().await;
 }
 

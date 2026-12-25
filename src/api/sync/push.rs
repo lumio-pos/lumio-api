@@ -23,8 +23,10 @@ use utoipa::{
 };
 
 use super::{
-    budget::{MAX_OPERATIONS, PushSlot},
-    canonical, contact, ingest,
+    budget::{MAX_OPERATIONS, PushSlot, QUARANTINE_RETRY_AFTER},
+    canonical,
+    change::{self, SyncEntityType},
+    contact, ingest,
     instant::is_utc_instant,
     pull::{
         ClientApp, DEVICE_EPOCH_MAX_LEN, StaleEpoch, check_client_version, check_device_epoch,
@@ -39,9 +41,10 @@ use crate::{
         envelope::{Meta, array_result, object_result, success_body},
         error::{
             ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge, RateLimited,
-            database_error, invalid_field, response_examples, response_type,
+            database_error, invalid_field, rate_limited, response_examples, response_type,
         },
         json::JsonBytes,
+        refunds::RefundFlag,
         sales::SaleFlag,
         shifts::ShiftFlag,
         subscription::{self, utc_text},
@@ -57,6 +60,7 @@ use crate::{
 /// - `shift.open`: the device opened a shift.
 /// - `shift.close`: the device closed a shift.
 /// - `cash_movement.create`: cash was put in or taken out of the drawer of a shift.
+/// - `refund.create`: the device paid back part or all of a sale. A till sends it for every refund it made, with the refund id it made, and it is never refused for a business rule.
 #[derive(Clone, Copy, ToSchema)]
 #[schema(examples("staff_lock.report"))]
 pub(in crate::api) enum SyncOperationType {
@@ -70,6 +74,8 @@ pub(in crate::api) enum SyncOperationType {
     ShiftClose,
     #[schema(rename = "cash_movement.create")]
     CashMovementCreate,
+    #[schema(rename = "refund.create")]
+    RefundCreate,
 }
 
 impl SyncOperationType {
@@ -80,6 +86,7 @@ impl SyncOperationType {
             "shift.open" => Some(Self::ShiftOpen),
             "shift.close" => Some(Self::ShiftClose),
             "cash_movement.create" => Some(Self::CashMovementCreate),
+            "refund.create" => Some(Self::RefundCreate),
             _ => None,
         }
     }
@@ -134,6 +141,9 @@ pub(in crate::api) struct SyncOperation {
     #[serde(default)]
     #[schema(schema_with = cash_movement_create_body)]
     pub(super) cash_movement_create: Value,
+    #[serde(default)]
+    #[schema(schema_with = refund_create_body)]
+    pub(super) refund_create: Value,
 }
 
 fn operations_schema() -> Schema {
@@ -141,7 +151,7 @@ fn operations_schema() -> Schema {
         .items(Ref::from_schema_name("SyncOperation"))
         .max_items(Some(MAX_OPERATIONS))
         .description(Some(
-            "The operations of the outbox, oldest enrolment first and then in ascending `sequence`. An empty list is a contact ping, and the confirmation of a revoked device that its outbox is empty.",
+            "The operations of the outbox, oldest enrolment first and then in ascending `sequence`. An empty list is a contact ping, and, after an answer with `status` `revoked`, the confirmation of a revoked device that its outbox is empty.",
         ))
         .examples([json!([])])
         .into()
@@ -182,6 +192,13 @@ fn cash_movement_create_body() -> Schema {
     )
 }
 
+fn refund_create_body() -> Schema {
+    nullable_body(
+        "RefundCreatePayload",
+        "Filled when `type` is `refund.create`, else null.",
+    )
+}
+
 /// Request body of `pushOperations`.
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -198,17 +215,17 @@ pub(in crate::api) struct SyncPushRequest {
     client_version: String,
     #[schema(schema_with = operations_schema)]
     operations: Vec<Value>,
-    /// How many operations stay in the outbox after this request. 0 means the device holds nothing unsent.
+    /// How many operations stay in the outbox after this request, plus the stock records that wait in the same queue. A stock record that was refused is not one of them, and neither is a count that waits for it. 0 means that nothing waits to be sent.
     #[schema(format = Int32, minimum = 0, examples(0))]
     pending_operation_count: i32,
 }
 
 /// What happened to one operation.
 ///
-/// - `applied`: stored now. A problem the server found in a sale or a shift operation is in `flags`, and the status stays `applied`.
+/// - `applied`: stored now. A problem the server found in a sale, a refund or a shift operation is in `flags`, and the status stays `applied`.
 /// - `duplicate`: stored by an earlier push, nothing changed.
-/// - `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.
-/// - `not_processed`: skipped because an earlier sequence is missing, or because the sales before it used up the stock movement budget of the request. The device keeps it and sends it again.
+/// - `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and does not send it again unless a pull answers `reset` true.
+/// - `not_processed`: skipped because an earlier sequence is missing, because the sales and refunds before it used up the stock movement budget of the request, or because the server cannot read it, or something before it, and the quarantine of the tenant is full for now. The device keeps it and sends it again.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("applied"))]
@@ -223,8 +240,8 @@ pub(in crate::api) enum SyncOperationStatus {
 ///
 /// - `E-200002`: the type or the version of the operation is not supported.
 /// - `E-200003`: the payload is missing, is not valid for the type, or fills another payload field than the type says, or the `createdEpoch` is no enrolment of this device.
-/// - `E-200004`: the id of the operation is already applied under another sequence, or its sequence already holds an operation with other content, as a cloned or restored device sends.
-/// - `E-200005`: the operation was not processed because an earlier sequence is missing, or because the sales before it in the request used up its budget of stock movements and it is sent again.
+/// - `E-200004`: the id of the operation is already applied under another sequence, or its sequence already holds an operation with other content, as a cloned or restored device sends. Also when the server holds the sale, refund, shift or movement that it names with other values.
+/// - `E-200005`: the operation was not processed because an earlier sequence is missing, because the sales and refunds before it in the request used up its budget of stock movements, or because the quarantine of the tenant is full for now. The device sends it again.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]
 #[schema(examples("E-200004"))]
 pub(in crate::api) enum SyncOperationErrorCode {
@@ -234,8 +251,8 @@ pub(in crate::api) enum SyncOperationErrorCode {
     InvalidPayload,
     #[serde(rename = "E-200004")]
     ContentClash,
-    // Also the answer for an operation that waits for the next request because the sales before it
-    // used up the movement budget, so the name says only the first of its two causes.
+    // Also the answer for an operation that waits for a later request because the movement budget or
+    // the quarantine budget is used up, so the name says only the first of its causes.
     #[serde(rename = "E-200005")]
     SequenceGap,
 }
@@ -298,6 +315,7 @@ pub(in crate::api) struct SyncOperationError {
 }
 
 /// The reason the server refused to apply an operation as it is, before it becomes the result.
+#[derive(Clone)]
 pub(super) struct Refusal {
     pub(super) code: SyncOperationErrorCode,
     pub(super) field: String,
@@ -327,17 +345,18 @@ impl Refusal {
     }
 }
 
-/// A problem the server found in a sale or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.
+/// A problem the server found in a sale, a refund or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A refund can raise `quantity_exceeded`, `unknown_reference`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`, and `ops_after_close` when only its cash counts. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.
 ///
 /// - `second_open_on_device`: a shift was opened while another shift of the same till was still open.
-/// - `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed. A sale that causes it does not list it in its own result, and it shows on the shift only.
-/// - `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed.
+/// - `ops_after_close`: a close, a cash movement, a sale or a refund arrived for a shift that was already closed. A sale or a stored refund that causes it does not list it in its own result, and it shows on the shift only.
+/// - `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.
 /// - `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.
-/// - `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.
-/// - `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent.
+/// - `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till. A refund with this flag is sent again once a day as a new operation with the same refund id, because the server may not have stored it.
+/// - `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent. A cash record with a `reason` the server does not know gets it too, and the reason is stored as null.
 /// - `receipt_number_reused`: another sale of the same till has the receipt number already.
-/// - `totals_mismatch`: the amounts of a sale do not add up, or the sale is so large that the stock it takes out is more than the stock records can hold, and then it takes no stock out.
-// One enum for both kinds of operation on purpose: the generator of the Kotlin clients cannot read
+/// - `totals_mismatch`: the amounts of a sale do not add up, or the sale is so large that the stock it takes out, or the cost of a line, is more than the records can hold, and then it takes no stock out and has no costs. For a refund, an amount is more than 1 rupiah from the amount that `createRefund` works out, or the stock is more than the records can hold, and then it moves no stock.
+/// - `quantity_exceeded`: a refund took back more units than were left on a line. The money counts in full, and the units, the tax, the cost and the stock only once.
+// One enum for all kinds of operation on purpose: the generator of the Kotlin clients cannot read
 // a union of two schemas, and the values that two kinds share are spelled the same.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -351,6 +370,7 @@ pub(in crate::api) enum SyncOperationFlag {
     ValueOutOfRange,
     ReceiptNumberReused,
     TotalsMismatch,
+    QuantityExceeded,
 }
 
 impl From<ShiftFlag> for SyncOperationFlag {
@@ -374,6 +394,18 @@ impl From<SaleFlag> for SyncOperationFlag {
             SaleFlag::TotalsMismatch => Self::TotalsMismatch,
             SaleFlag::StaffLackedPermission => Self::StaffLackedPermission,
             SaleFlag::ClockOutOfRange => Self::ClockOutOfRange,
+        }
+    }
+}
+
+impl From<RefundFlag> for SyncOperationFlag {
+    fn from(flag: RefundFlag) -> Self {
+        match flag {
+            RefundFlag::ClockOutOfRange => Self::ClockOutOfRange,
+            RefundFlag::QuantityExceeded => Self::QuantityExceeded,
+            RefundFlag::StaffLackedPermission => Self::StaffLackedPermission,
+            RefundFlag::TotalsMismatch => Self::TotalsMismatch,
+            RefundFlag::UnknownReference => Self::UnknownReference,
         }
     }
 }
@@ -403,7 +435,7 @@ pub(in crate::api) struct SyncOperationResult {
 fn flags_schema() -> Schema {
     array_result(
         "SyncOperationFlag",
-        "What the server found odd about this operation and flagged on the sale or the shift: a sale or a shift operation can set some, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. A sale lists only the flags it raised on the sale: the `ops_after_close` it causes shows on the shift and not in its result. Empty for every other operation, for an operation that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
+        "What the server found odd about this operation and flagged on the sale, the refund or the shift: a sale, a refund or a shift operation can set some, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. A sale and a stored refund list only the flags they raised on the sale or the refund: the `ops_after_close` they cause shows on the shift and not in their result. A refund of which only the cash counts lists what it raised on the shift. Empty for every other operation, for an operation that changed nothing, except a `refund.create` that the server still cannot store, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
         json!([]),
     )
 }
@@ -449,7 +481,7 @@ pub(in crate::api) struct SyncPushResult {
     /// The highest sequence the server holds as processed (applied, duplicate or quarantined) for the `createdEpoch` of the last operation of the request, or for `deviceEpoch` when the request has no operation.
     #[schema(format = Int64, minimum = 0, examples(7))]
     last_acked_sequence: i64,
-    /// The server clock when the answer was made.
+    /// The server clock when the answer was made. The till counts on from it for every time it sends, `soldAt` and the `occurredAt` of a stock record included.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     server_time: String,
     #[schema(schema_with = device_state)]
@@ -519,7 +551,7 @@ response_type!(
     operation_id = "pushOperations",
     tag = crate::api::SYNC_TAG,
     summary = "Push the queued operations of the device",
-    description = "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. The sales of one request write at most 20,000 stock movements: the first sale that would pass that and every later operation answer the same way, and a sale is stored whatever it writes when no earlier sale of the request wrote a movement. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside, its sequence is acknowledged, and the device must not send it again. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. The server also keeps `pendingOperationCount`, plus one for each `not_processed` operation, as the number of operations the device has not sent yet, so that a stock count can warn when a till still holds sales. A revoked device pushes until it sends an empty `operations` with `pendingOperationCount` 0, or for 7 days after the revoke, and its `deviceState.status` is `revoked`. After that it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and a second one gets 429 `E-100007` with `Retry-After` at once. 2 bodies are parsed at once in all. A push whose body is read waits up to 5 seconds, in the order the pushes came, for one of those 2 places, so its answer can come 5 seconds after the batch alone would take, and a client sets a read timeout of at least 30 seconds for this call. A push that timed out on the client is safe to resend. It gets 429 `E-100007` with `Retry-After` at once when its body does not fit in the 8 MiB of bodies that may wait, and after the 5 seconds when no place came free. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
+    description = "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. The sales and refunds of one request write at most 20,000 stock movements: the first one that would pass that and every later operation answer the same way, and a sale or a refund is stored whatever it writes when nothing earlier in the request wrote a movement. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside and its sequence is acknowledged. One tenant can have at most 64 MiB of operations kept aside in 24 hours. Past that, an operation that would be kept aside and every later one answer `not_processed` with `E-200005`, and when it is the first operation of the request the answer is 429 `E-100007` with a `Retry-After` of 15 minutes. Nothing is stored and no sequence is used up, so the device keeps its operations and sends them again after the wait. The device keeps an operation for 14 days after an `applied` or `duplicate` answer, and a quarantined one at least as long. It does not send these again, except when a pull answers `reset` true, which can follow a database restore: then it sends again every operation it still keeps that it made under its current `deviceId`, unchanged and in order, and its stock records with them. When an app update can send a parked `E-200002` or `E-200003` op correctly, the till queues it as a new op with a new `id`, the same `createdEpoch` with the next `sequence` of that epoch, and the same sale, shift, movement or refund id. Not so for `E-200003` on `createdEpoch`. A `refund.create` is never refused for a business rule, because the customer has the money: the cash of a refund that the server cannot store still leaves the shift, and the result has `unknown_reference`. The till then queues the refund again once a day as a new op, with the same refund id and values, until an `applied` answer has no `unknown_reference` or the 14 days end. A `duplicate` does not end it, because it has no flags. Store the JSON of an operation when it is queued and resend it unchanged, because a `null` in place of an absent field inside the payload is other content. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. The server also keeps `pendingOperationCount`, plus one for each `not_processed` operation, as the number of operations and stock records the device has not sent yet, so that a stock count can warn when a till still holds sales. The `deviceState.status` of a revoked device is `revoked`. It pushes until it confirms that its outbox is empty, or for 7 days after the revoke. It confirms with an empty `operations` and `pendingOperationCount` 0, sent after an answer with `status` `revoked` to an earlier call that left nothing unsent. So from the first answer with `status` `revoked` the till stops the timer ping and sends an empty batch only when it has no open shift and is ready to wipe. After the confirmation, or those 7 days, it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and a second one gets 429 `E-100007` with `Retry-After` at once. Only the first call with a new access token waits for the push that is running, for at most 5 seconds. 2 bodies are parsed at once in all. A push whose body is read waits up to 5 seconds, in the order the pushes came, for one of those 2 places, so its answer can come 5 seconds after the batch alone would take, and a client sets a read timeout of at least 30 seconds for this call. A push that timed out on the client is safe to resend. It gets 429 `E-100007` with `Retry-After` at once when its body does not fit in the 8 MiB of bodies that may wait, and after the 5 seconds when no place came free. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
     params(("x-lumio-app" = ClientApp, Header, description = "The app that calls: `cashier-android` or `cashier-desktop`.", example = "cashier-android")),
     request_body(
         content = SyncPushRequest,
@@ -538,7 +570,7 @@ response_type!(
                     "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f02",
                     "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
                     "event": "hard_lock",
-                    "failedAttempts": 5,
+                    "failedAttempts": 10,
                     "occurredAt": "2026-12-20T09:00:00.000Z",
                 },
             }],
@@ -600,8 +632,13 @@ pub(in crate::api) async fn push_operations(
         .sum();
     // Nothing is left unsent when the device says so and no operation was skipped.
     let synced = checked.pending_operation_count == 0 && not_processed == 0;
-    // A revoked device that sends nothing and holds nothing has handed over all it had.
-    let confirms_drain = device.revoked_at.is_some() && checked.operations.is_empty() && synced;
+    // A revoked device that sends nothing and holds nothing has handed over all it had, once an
+    // earlier push since the revoke left nothing unsent and was answered `revoked`. Without that,
+    // the first idle ping after the revoke would end it.
+    let confirms_drain = device.revoked_at.is_some()
+        && device.last_sync_at > device.revoked_at
+        && checked.operations.is_empty()
+        && synced;
     // The device counted its outbox before it saw the results, so an operation that was skipped
     // stays unsent and is added to what it said.
     let still_unsent = checked
@@ -610,6 +647,11 @@ pub(in crate::api) async fn push_operations(
     write_sync(&tx, session.device_id, synced, confirms_drain, still_unsent)
         .await
         .map_err(database_error)?;
+    if ingested.quarantine_blocked {
+        // Committed for the contact and the count of unsent operations. Nothing else was written.
+        tx.commit().await.map_err(database_error)?;
+        return Err(rate_limited(QUARANTINE_RETRY_AFTER));
+    }
     let state = SyncDeviceState::new(
         device.revoked_at,
         last_contact_at,
@@ -619,6 +661,14 @@ pub(in crate::api) async fn push_operations(
     );
     // Last, because a stamp holds the change counter of the tenant until the commit.
     staff_lock::stamp_locked(&tx, &ingested.locked_staff).await?;
+    let refunds: Vec<_> = ingested
+        .refunded_elsewhere
+        .iter()
+        .map(|&(id, outlet_id)| (SyncEntityType::SaleRefund, id, outlet_id))
+        .collect();
+    change::stamp_refunds(&tx, &refunds)
+        .await
+        .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(SyncPushBody::new(
         SyncPushResult {
@@ -796,11 +846,11 @@ impl Reader {
 // The device row, locked until the commit, so two pushes of one device run one after the other.
 // `NO KEY UPDATE` is what every other writer of the device takes (`FOR UPDATE` would also block the
 // inserts that point at it). A push holds it while it locks a staff profile, and a manager who
-// makes an enrolment code for a till locks the profile and then the till, so the two can wait on
-// each other. Two devices that send the same operation ids in opposite order (cloned outboxes) wait
-// on each other at the unique index of the ids in the same way. The database ends one after a
-// second, and a push that is ended is a 500, which the device answers by sending the same batch
-// again. That retry is accepted.
+// makes an enrolment code for a till or revokes it locks the profile and then the till, so the two
+// can wait on each other. Two devices that send the same operation ids in opposite order (cloned
+// outboxes) wait on each other at the unique index of the ids in the same way. The database ends
+// one after a second, and a push that is ended is a 503, which the device answers by sending the
+// same batch again. That retry is accepted.
 async fn lock_device(
     tx: &TenantTx,
     device_id: Uuid,
@@ -862,7 +912,7 @@ mod tests {
     use utoipa::PartialSchema;
 
     use super::{
-        super::{sale, shift},
+        super::{refund, sale, shift},
         *,
     };
 
@@ -919,6 +969,7 @@ mod tests {
         let schema = serde_json::to_value(SyncOperation::schema()).unwrap();
         for field in [
             sale::FIELD,
+            refund::FIELD,
             staff_lock::PAYLOAD_FIELD,
             shift::OPEN_FIELD,
             shift::CLOSE_FIELD,
@@ -937,16 +988,17 @@ mod tests {
             "shift.open",
             "shift.close",
             "cash_movement.create",
+            "refund.create",
         ];
         assert_eq!(schema["enum"], json!(types));
         for text in types {
             assert!(SyncOperationType::parse(text).is_some(), "{text}");
         }
-        assert!(SyncOperationType::parse("refund.create").is_none());
+        assert!(SyncOperationType::parse("refund.update").is_none());
     }
 
     #[test]
-    fn a_flag_of_a_sale_or_a_shift_is_written_as_its_own_name() {
+    fn a_flag_of_a_sale_a_refund_or_a_shift_is_written_as_its_own_name() {
         for flag in [
             ShiftFlag::SecondOpenOnDevice,
             ShiftFlag::OpsAfterClose,
@@ -968,7 +1020,17 @@ mod tests {
             let written = serde_json::to_value(SyncOperationFlag::from(flag)).unwrap();
             assert_eq!(written, flag.name());
         }
+        for flag in [
+            RefundFlag::ClockOutOfRange,
+            RefundFlag::QuantityExceeded,
+            RefundFlag::StaffLackedPermission,
+            RefundFlag::TotalsMismatch,
+            RefundFlag::UnknownReference,
+        ] {
+            let written = serde_json::to_value(SyncOperationFlag::from(flag)).unwrap();
+            assert_eq!(written, flag.name());
+        }
         let schema = serde_json::to_value(SyncOperationFlag::schema()).unwrap();
-        assert_eq!(schema["enum"].as_array().unwrap().len(), 8);
+        assert_eq!(schema["enum"].as_array().unwrap().len(), 9);
     }
 }

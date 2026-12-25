@@ -1,6 +1,6 @@
 // What a write of a category or an item leaves in the change log, and what a till pulls of them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
@@ -114,6 +114,9 @@ async fn a_catalogue_write_stamps_each_record_once_in_the_nil_scope_and_only_whe
     tea["unavailableOutletIds"] = json!([id(2)]);
     ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
     assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
+    tea["saleKind"] = json!("open_price");
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
     tea["unavailableOutletIds"] = json!([]);
     tea["price"] = json!(9500);
     tea["name"] = json!("Iced tea");
@@ -132,22 +135,45 @@ async fn a_catalogue_write_stamps_each_record_once_in_the_nil_scope_and_only_whe
     ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
     assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
 
-    // An ingredient is never on sale: made one it is a delete, and while it is one nothing is
-    // stamped. An item that is made an ingredient and archived at once is one delete.
+    // An ingredient is never on sale: made one it is a delete of the item and an upsert of the
+    // ingredient, and then only the ingredient is stamped. An item that is made an ingredient and
+    // archived at once is one delete.
     tea["isIngredient"] = json!(true);
     ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
-    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil delete"]));
+    assert_eq!(
+        log.next(&mut f).await,
+        lines(&["item 201 nil delete", "ingredient 201 nil upsert"])
+    );
     tea["name"] = json!("Tea leaf");
     ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
-    assert!(log.next(&mut f).await.is_empty());
+    assert_eq!(
+        log.next(&mut f).await,
+        lines(&["ingredient 201 nil upsert"])
+    );
     let mut sugar = ingredient(204, "Sugar");
     created(&f.post(ITEMS, &owner, &sugar).await);
+    assert_eq!(
+        log.next(&mut f).await,
+        lines(&["ingredient 204 nil upsert"])
+    );
     sugar["name"] = json!("Brown sugar");
     ok(&f.put(&item_path(204), &owner, &replace_of(&sugar)).await);
-    assert!(log.next(&mut f).await.is_empty());
+    assert_eq!(
+        log.next(&mut f).await,
+        lines(&["ingredient 204 nil upsert"])
+    );
+    sugar["isActive"] = json!(false);
+    ok(&f.put(&item_path(204), &owner, &replace_of(&sugar)).await);
+    assert_eq!(
+        log.next(&mut f).await,
+        lines(&["ingredient 204 nil delete"])
+    );
     tea["isIngredient"] = json!(false);
     ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
-    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
+    assert_eq!(
+        log.next(&mut f).await,
+        lines(&["item 201 nil upsert", "ingredient 201 nil delete"])
+    );
     tea["isIngredient"] = json!(true);
     tea["isActive"] = json!(false);
     ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
@@ -172,6 +198,22 @@ async fn a_catalogue_write_stamps_each_record_once_in_the_nil_scope_and_only_whe
     let on = json!({"name": "Beverages 2", "sortOrder": 7, "isActive": true});
     ok(&f.put(&category_path(101), &owner, &on).await);
     assert_eq!(log.next(&mut f).await, lines(&["category 101 nil upsert"]));
+}
+
+#[tokio::test]
+async fn a_change_of_the_cost_alone_stamps_the_item() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let mut tea = item(201, "Tea");
+    created(&f.post(ITEMS, &owner, &tea).await);
+    let mut log = Log::of(&mut f).await;
+    tea["costAmount"] = json!("2800");
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
+    tea["costAmount"] = json!("3000");
+    tea["price"] = json!(9000);
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
 }
 
 fn of_entity<'a>(changes: &'a [Value], entity: &str) -> Vec<&'a Value> {
@@ -245,6 +287,7 @@ async fn a_till_pulls_the_active_categories_and_the_items_of_its_outlet_that_are
     let mut tea = item(201, "Tea");
     tea["categoryId"] = json!(id(101));
     tea["barcode"] = json!("8991234567890");
+    tea["saleKind"] = json!("open_price");
     created(&f.post(ITEMS, &s.owner, &tea).await);
     let sugar = ingredient(202, "Sugar");
     created(&f.post(ITEMS, &s.owner, &sugar).await);
@@ -270,7 +313,8 @@ async fn a_till_pulls_the_active_categories_and_the_items_of_its_outlet_that_are
         body,
         &json!({
             "id": id(201), "name": "Tea", "categoryId": id(101), "barcode": "8991234567890",
-            "price": 8000, "unit": "pcs", "isStocked": false, "isTaxed": true, "isActive": true,
+            "price": 8000, "unit": "pcs", "isStocked": false, "isTaxed": true, "saleKind": "open_price",
+            "isActive": true,
             "modifierGroupIds": [], "currentRecipeVersionId": null, "thumbnails": [],
         })
     );
@@ -602,4 +646,159 @@ async fn a_new_recipe_version_stamps_the_item_that_is_on_sale_and_a_till_pulls_t
         of_entity(&after, "item")[0]["item"]["modifierGroupIds"],
         json!([id(401)])
     );
+}
+
+async fn desktop_pull(s: &Shop, cursor: Option<&str>, limit: i64) -> Value {
+    let body = s.first.body(cursor, limit);
+    let reply =
+        s.f.pull_with(&s.first.access, Some("cashier-desktop"), &body)
+            .await;
+    ok(&reply).clone()
+}
+
+// The records a desktop holds after it applied every page from `cursor` on, by entity and id.
+async fn desktop_sync(
+    s: &Shop,
+    held: &mut BTreeMap<(String, String), Value>,
+    cursor: &mut Option<String>,
+    limit: i64,
+) {
+    loop {
+        let result = desktop_pull(s, cursor.as_deref(), limit).await;
+        if result["reset"] == true {
+            held.clear();
+        }
+        for change in result["changes"].as_array().unwrap() {
+            let entity = change["entity"].as_str().unwrap().to_owned();
+            let key = (entity.clone(), change["id"].as_str().unwrap().to_owned());
+            let field = match entity.as_str() {
+                "staff_profile" => "staffProfile",
+                "modifier_group" => "modifierGroup",
+                "cash_refund" => "cashRefund",
+                "sale_refund" => "saleRefund",
+                other => other,
+            };
+            if change["action"] == "delete" {
+                assert_eq!(change.get(field).unwrap_or(&Value::Null), &Value::Null);
+                held.remove(&key);
+            } else {
+                held.insert(key, change[field].clone());
+            }
+        }
+        *cursor = Some(result["nextCursor"].as_str().unwrap().to_owned());
+        if result["hasMore"] == false {
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_desktop_pulls_costs_recipes_and_ingredients_and_an_android_till_does_not() {
+    let s = shop().await;
+    let f = &s.f;
+    let mut sugar = ingredient(301, "Sugar");
+    sugar["unit"] = json!("gram");
+    sugar["isStocked"] = json!(true);
+    sugar["costAmount"] = json!("14.5");
+    created(&f.post(ITEMS, &s.owner, &sugar).await);
+    let water = ingredient(302, "Water");
+    created(&f.post(ITEMS, &s.owner, &water).await);
+    let mut off = ingredient(303, "Old syrup");
+    off["isActive"] = json!(false);
+    created(&f.post(ITEMS, &s.owner, &off).await);
+    let mut tea = item(201, "Tea");
+    tea["costAmount"] = json!("2800");
+    created(&f.post(ITEMS, &s.owner, &tea).await);
+    created(&f.post(ITEMS, &s.owner, &item(202, "Coffee")).await);
+    let lines = json!([
+        {"ingredientId": id(301), "quantity": "20"},
+        {"ingredientId": id(302), "quantity": "0.25"},
+    ]);
+    let version = json!({"id": id(501), "lines": lines.clone()});
+    created(&f.post(&recipes_path(201), &s.owner, &version).await);
+
+    let (mut held, mut cursor) = (BTreeMap::new(), None);
+    desktop_sync(&s, &mut held, &mut cursor, 500).await;
+    let key = |entity: &str, number: u32| (entity.to_owned(), id(number));
+    assert_eq!(held[&key("item", 201)]["costAmount"], "2800");
+    assert_eq!(held[&key("item", 201)]["recipeLines"], lines);
+    assert_eq!(held[&key("item", 202)]["costAmount"], Value::Null);
+    assert_eq!(held[&key("item", 202)]["recipeLines"], json!([]));
+    assert!(held[&key("item", 202)].get("costAmount").is_some());
+    assert_eq!(
+        held[&key("ingredient", 301)],
+        json!({
+            "id": id(301), "name": "Sugar", "unit": "gram", "isStocked": true,
+            "costAmount": "14.5",
+        })
+    );
+    assert_eq!(held[&key("ingredient", 302)]["costAmount"], Value::Null);
+    assert!(!held.contains_key(&key("ingredient", 303)));
+    // Pages of one record give the same download.
+    let (mut paged, mut paged_cursor) = (BTreeMap::new(), None);
+    desktop_sync(&s, &mut paged, &mut paged_cursor, 1).await;
+    assert_eq!(paged, held);
+
+    // Android gets no ingredient and neither field, not even as null.
+    for change in download(f, &s.first).await {
+        assert_ne!(change["entity"], "ingredient");
+        assert!(change.get("ingredient").is_none(), "{change}");
+        if change["entity"] == "item" {
+            assert!(change["item"].get("costAmount").is_none(), "{change}");
+            assert!(change["item"].get("recipeLines").is_none(), "{change}");
+        }
+    }
+
+    // A cost of an item and every change of an ingredient reach the desktop, and Android is told
+    // of the item only.
+    let android = first_cursor(f, &s.first).await;
+    tea["costAmount"] = json!("3000");
+    ok(&f.put(&item_path(201), &s.owner, &replace_of(&tea)).await);
+    sugar["costAmount"] = json!("15");
+    sugar["name"] = json!("Brown sugar");
+    sugar["unit"] = json!("g");
+    ok(&f.put(&item_path(301), &s.owner, &replace_of(&sugar)).await);
+    let mut water_off = water.clone();
+    water_off["isActive"] = json!(false);
+    ok(&f
+        .put(&item_path(302), &s.owner, &replace_of(&water_off))
+        .await);
+    desktop_sync(&s, &mut held, &mut cursor, 500).await;
+    assert_eq!(held[&key("item", 201)]["costAmount"], "3000");
+    assert_eq!(held[&key("ingredient", 301)]["costAmount"], "15");
+    assert_eq!(held[&key("ingredient", 301)]["name"], "Brown sugar");
+    assert_eq!(held[&key("ingredient", 301)]["unit"], "g");
+    assert!(!held.contains_key(&key("ingredient", 302)));
+    let (changes, _) = outlet_changes(f, &s.first, &android).await;
+    assert_eq!(ids_of(&changes, "item"), set(&[201]));
+    assert_eq!(changes.len(), 1, "{changes:?}");
+
+    // An item made an ingredient and back changes what it is on the desktop.
+    let mut coffee = ingredient(202, "Coffee");
+    ok(&f.put(&item_path(202), &s.owner, &replace_of(&coffee)).await);
+    desktop_sync(&s, &mut held, &mut cursor, 1).await;
+    assert!(!held.contains_key(&key("item", 202)));
+    assert_eq!(held[&key("ingredient", 202)]["name"], "Coffee");
+    coffee = item(202, "Coffee");
+    ok(&f.put(&item_path(202), &s.owner, &replace_of(&coffee)).await);
+    desktop_sync(&s, &mut held, &mut cursor, 1).await;
+    assert!(!held.contains_key(&key("ingredient", 202)));
+    assert!(held.contains_key(&key("item", 202)));
+
+    // The changes after the download give what a new download gives.
+    let (mut fresh, mut fresh_cursor) = (BTreeMap::new(), None);
+    desktop_sync(&s, &mut fresh, &mut fresh_cursor, 500).await;
+    assert_eq!(held, fresh);
+}
+
+#[tokio::test]
+async fn a_cursor_of_one_cashier_app_starts_a_download_for_the_other() {
+    let s = shop().await;
+    let android = first_cursor(&s.f, &s.first).await;
+    assert_eq!(desktop_pull(&s, Some(&android), 500).await["reset"], true);
+    let desktop = desktop_pull(&s, None, 500).await;
+    let desktop = desktop["nextCursor"].as_str().unwrap();
+    assert_eq!(desktop_pull(&s, Some(desktop), 500).await["reset"], false);
+    let result = s.f.pull(&s.first, Some(desktop), 500).await;
+    assert_eq!(ok(&result)["reset"], true);
 }

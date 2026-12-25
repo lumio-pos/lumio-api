@@ -1,14 +1,107 @@
-use sea_orm::{ColumnTrait, Condition, ConnectionTrait, DbBackend, Statement, prelude::Uuid};
+use std::ops::Deref;
+
+use sea_orm::{
+    ColumnTrait, Condition, ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid,
+};
 
 use super::{AppAccessToken, CsrfToken, Email, Identity, IdentityError, Password, SessionToken};
-use crate::{db::TenantTx, permission};
+use crate::{audit::Actor, db::TenantTx, permission};
 
-/// The signed-in back-office user, read afresh for every request, so a change to the role or the
+/// The staff member who acts, read afresh for every request, so a change to the role or the
 /// outlets applies at the next request.
-pub struct Session {
-    pub account_id: Uuid,
+pub struct Person {
     pub tenant_id: Uuid,
     pub staff_id: Uuid,
+    pub staff_name: String,
+    pub permissions: Vec<String>,
+    /// The outlets the profile works in, archived ones too, because archiving keeps the assignment.
+    /// On a till only its outlet, whatever the profile says.
+    pub outlet_ids: Vec<Uuid>,
+    /// Whether the profile works in every outlet, also while the person is on a till. It says who
+    /// may write what applies in every outlet, such as an item.
+    pub profile_has_all_outlets: bool,
+    /// The till the person is signed in on. None in the back office and the owner app.
+    pub device_id: Option<Uuid>,
+}
+
+impl Person {
+    /// Who a write of the person is recorded under. Every handler takes the actor from here, so a
+    /// write made on a till always names the till too.
+    pub fn actor(&self) -> Actor {
+        match self.device_id {
+            Some(device_id) => Actor::StaffOnDevice {
+                staff_id: self.staff_id,
+                device_id,
+            },
+            None => Actor::Staff(self.staff_id),
+        }
+    }
+
+    /// Whether the call reaches every outlet, the ones opened later included. Never on a till, which
+    /// reaches its own outlet only.
+    pub fn has_all_outlets(&self) -> bool {
+        self.profile_has_all_outlets && self.device_id.is_none()
+    }
+
+    /// Keeps the rows whose outlet `column` is one the profile works in. A profile that works in
+    /// every outlet needs no filter, and an outlet opened later is covered too.
+    pub fn outlet_filter(&self, column: impl ColumnTrait) -> Condition {
+        if self.has_all_outlets() {
+            Condition::all()
+        } else {
+            Condition::all().add(column.is_in(self.outlet_ids.iter().copied()))
+        }
+    }
+
+    // Row-level security scopes the read to the tenant of the transaction. A deactivated profile
+    // has no session, whatever token is presented.
+    async fn of_account(tx: &TenantTx, account_id: Uuid) -> Result<Option<(Self, Role)>, DbErr> {
+        let row = tx
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "select s.id as staff_id, s.name::text as staff_name, r.id as role_id, r.name::text as role_name, r.is_owner,
+                        r.permissions, s.has_all_outlets,
+                        case when s.has_all_outlets then array(select o.id from outlet o order by o.id)
+                             else array(select so.outlet_id from staff_outlet so
+                                        where so.staff_id = s.id order by so.outlet_id)
+                        end as outlet_ids
+                 from staff s
+                 join role r on r.tenant_id = s.tenant_id and r.id = s.role_id
+                 where s.account_id = $1 and s.deactivated_at is null",
+                [account_id.into()],
+            ))
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let profile_has_all_outlets = row.try_get("", "has_all_outlets")?;
+        let person = Self {
+            tenant_id: tx.tenant_id(),
+            staff_id: row.try_get("", "staff_id")?,
+            staff_name: row.try_get("", "staff_name")?,
+            permissions: permission::held(
+                row.try_get("", "is_owner")?,
+                row.try_get("", "permissions")?,
+            ),
+            outlet_ids: row.try_get("", "outlet_ids")?,
+            profile_has_all_outlets,
+            device_id: None,
+        };
+        let role = Role {
+            id: row.try_get("", "role_id")?,
+            name: row.try_get("", "role_name")?,
+        };
+        Ok(Some((person, role)))
+    }
+}
+
+/// The sign-in of a back-office account, by cookie or by an access token of the owner app, and the
+/// person behind it. It derefs to the `Person`, so a handler reads `session.staff_id`.
+pub struct Session {
+    // In a box, to keep the enums of callers small: each holds a session or a device.
+    pub person: Box<Person>,
+    pub role: Role,
+    pub account_id: Uuid,
     pub email: String,
     /// None for a session of an app access token, which needs none.
     pub csrf_token: Option<CsrfToken>,
@@ -16,23 +109,40 @@ pub struct Session {
     pub family_id: Option<Uuid>,
     pub idle_expires_at: String,
     pub expires_at: String,
-    pub role: Role,
-    pub permissions: Vec<String>,
-    /// Whether the profile works in every outlet, the ones opened later included.
-    pub has_all_outlets: bool,
-    /// The outlets the profile works in, archived ones too, because archiving keeps the assignment.
-    pub outlet_ids: Vec<Uuid>,
+}
+
+impl Deref for Session {
+    type Target = Person;
+
+    fn deref(&self) -> &Person {
+        &self.person
+    }
 }
 
 impl Session {
-    /// Keeps the rows whose outlet `column` is one the profile works in. A profile that works in
-    /// every outlet needs no filter, and an outlet opened later is covered too.
-    pub fn outlet_filter(&self, column: impl ColumnTrait) -> Condition {
-        if self.has_all_outlets {
-            Condition::all()
-        } else {
-            Condition::all().add(column.is_in(self.outlet_ids.iter().copied()))
+    /// The session with the role, the permissions and the outlets that are committed now, or none
+    /// when the token or the profile no longer gives one. It reads in `tx`, so a caller that has
+    /// locked the profile and its role decides on what stays true until the commit.
+    pub async fn reread(self, tx: &TenantTx, token: &SessionToken) -> Result<Option<Self>, DbErr> {
+        let live_tenant: Option<Uuid> = tx
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                SESSION_TENANT_SQL,
+                [token.hash().into()],
+            ))
+            .await?
+            .map(|row| row.try_get_by_index(0))
+            .transpose()?
+            .flatten();
+        if live_tenant.is_none() {
+            return Ok(None);
         }
+        let found = Person::of_account(tx, self.account_id).await?;
+        Ok(found.map(|(person, role)| Self {
+            person: Box::new(person),
+            role,
+            ..self
+        }))
     }
 }
 
@@ -40,6 +150,8 @@ pub struct Role {
     pub id: Uuid,
     pub name: String,
 }
+
+const SESSION_TENANT_SQL: &str = "select identity_session_tenant($1)";
 
 impl Identity {
     /// Signs in and returns the token of the new session, or none when the email, the password,
@@ -84,8 +196,7 @@ impl Identity {
         &self,
         token: &SessionToken,
     ) -> Result<Option<Uuid>, IdentityError> {
-        self.call("select identity_session_tenant($1)", [token.hash().into()])
-            .await
+        self.call(SESSION_TENANT_SQL, [token.hash().into()]).await
     }
 
     /// The live session of an app access token, or none. It is the same session as a cookie gives,
@@ -116,39 +227,17 @@ impl Identity {
         let tenant_id: Uuid = row.try_get("", "tenant_id")?;
         let account_id: Uuid = row.try_get("", "account_id")?;
 
-        // Row-level security scopes the read to the tenant of the session. A deactivated profile
-        // has no session, whatever token is presented.
         let tx = TenantTx::begin(&self.database, tenant_id).await?;
-        let profile = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "select s.id as staff_id, r.id as role_id, r.name::text as role_name, r.is_owner,
-                        r.permissions, s.has_all_outlets,
-                        case when s.has_all_outlets then array(select o.id from outlet o order by o.id)
-                             else array(select so.outlet_id from staff_outlet so
-                                        where so.staff_id = s.id order by so.outlet_id)
-                        end as outlet_ids
-                 from staff s
-                 join role r on r.tenant_id = s.tenant_id and r.id = s.role_id
-                 where s.account_id = $1 and s.deactivated_at is null",
-                [account_id.into()],
-            ))
-            .await?;
+        let found = Person::of_account(&tx, account_id).await?;
         tx.commit().await?;
-        let Some(profile) = profile else {
+        let Some((person, role)) = found else {
             return Ok(None);
         };
 
-        // The Owner role holds every permission, even one added after its list was stored.
-        let permissions = if profile.try_get::<bool>("", "is_owner")? {
-            permission::all_names()
-        } else {
-            profile.try_get("", "permissions")?
-        };
         Ok(Some(Session {
+            person: Box::new(person),
+            role,
             account_id,
-            tenant_id,
-            staff_id: profile.try_get("", "staff_id")?,
             email: row.try_get("", "email")?,
             csrf_token: row
                 .try_get::<Option<String>>("", "csrf_token")?
@@ -156,13 +245,6 @@ impl Identity {
             family_id: row.try_get("", "family_id")?,
             idle_expires_at: row.try_get("", "idle_expires_at")?,
             expires_at: row.try_get("", "expires_at")?,
-            role: Role {
-                id: profile.try_get("", "role_id")?,
-                name: profile.try_get("", "role_name")?,
-            },
-            permissions,
-            has_all_outlets: profile.try_get("", "has_all_outlets")?,
-            outlet_ids: profile.try_get("", "outlet_ids")?,
         }))
     }
 

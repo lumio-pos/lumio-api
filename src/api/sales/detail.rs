@@ -15,7 +15,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use utoipa::{ToSchema, openapi::Schema};
 
-use super::{SaleCaller, SaleFlag, SaleStatus, flags_of, flags_schema, status_of, tenders_of};
+use super::{
+    SaleCaller, SaleFlag, SaleNames, SaleStatus, flags_of, flags_schema, status_of, tenders_of,
+};
 use crate::{
     api::{
         bill_settings::rate_text,
@@ -79,7 +81,7 @@ pub(in crate::api) struct SaleLineDetail {
     /// Units sold, a whole number.
     #[schema(format = Int32, examples(2))]
     quantity: i32,
-    /// The catalogue price of one unit at the time of sale, in rupiah.
+    /// The price of one unit at the time of sale, in rupiah: the catalogue price, or the typed price of an `open_price` item. On a line with `isPassThrough` true, the amount the customer named.
     #[schema(format = Int64, examples(20_000))]
     list_unit_price: i64,
     #[schema(schema_with = modifiers_schema)]
@@ -94,8 +96,8 @@ pub(in crate::api) struct SaleLineDetail {
         examples("10")
     )]
     tax_rate_percent: Option<String>,
-    /// The line before discounts: the list price plus the price changes of the modifiers, times the quantity, in rupiah.
-    #[schema(format = Int64, examples(42_000))]
+    /// The line before discounts: the list price plus the price changes of the modifiers, taken as 0 when that sum is below 0, times the quantity, in rupiah.
+    #[schema(format = Int64, examples(44_000))]
     line_amount: i64,
     #[schema(schema_with = discounts_schema)]
     discounts: Vec<SaleLineDiscount>,
@@ -105,7 +107,10 @@ pub(in crate::api) struct SaleLineDetail {
     /// What the line was charged, in rupiah: the net amount, plus the share of the tax when the tax was added on top.
     #[schema(format = Int64, examples(44_000))]
     total_amount: i64,
-    /// The moving-average cost of the whole line in rupiah, with up to 4 decimals and no trailing zero, as it was when the sale took its stock out. Null without `costs.view`, always for a cashier device, and for a line that moved no stock.
+    /// True for money that the shop only handed on, such as the amount of a top-up. The sales reports show it apart.
+    #[schema(examples(false))]
+    is_pass_through: bool,
+    /// The cost of the whole line in rupiah, with up to 4 decimals and no trailing zero, when the server stored the sale: at the moving-average cost, or at the typed cost while no goods were received. `0` is known to cost nothing. Null when any part of it is unknown, on a line with `isPassThrough` true (its cost is on the fee line), without `costs.view`, and always for a cashier device.
     #[schema(
         required = true,
         pattern = "^[0-9]+(\\.[0-9]{1,4})?$",
@@ -115,7 +120,7 @@ pub(in crate::api) struct SaleLineDetail {
     /// The quantity refunded so far, a whole number.
     #[schema(format = Int32, minimum = 0, examples(0))]
     refunded_quantity: i32,
-    /// The amount refunded so far, in rupiah.
+    /// The amount refunded so far, in rupiah, as `createRefund` works it out for `refundedQuantity`. A refund that a till pushed can have paid back another amount, and is then flagged.
     #[schema(format = Int64, minimum = 0, examples(0))]
     refunded_amount: i64,
 }
@@ -145,6 +150,7 @@ fn line_example() -> Value {
         "discounts": [],
         "netAmount": 40_000,
         "totalAmount": 44_000,
+        "isPassThrough": false,
         "costAmount": "1250.5",
         "refundedQuantity": 0,
         "refundedAmount": 0,
@@ -176,14 +182,17 @@ pub(in crate::api) struct Sale {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20")
     )]
     staff_id: String,
+    /// The name of the staff member now, not when the sale was made. Null when the tenant has no profile with `staffId`, and then the sale is flagged `unknown_reference`.
+    #[schema(required = true, min_length = 1, max_length = 100, examples("Siti"))]
+    staff_name: Option<String>,
     /// The till clock when the sale was paid, in UTC, to the millisecond.
     #[schema(format = DateTime, examples("2026-12-20T10:15:00.000Z"))]
     sold_at: String,
     /// The short daily order number, such as `A-017`. It is for display and is not unique.
     #[schema(examples("A-017"))]
     order_number: String,
-    /// The receipt number, made of the till code and a counter of the till.
-    #[schema(examples("A01-000412"))]
+    /// The receipt number, made of the `deviceLetter` of the till and a counter of the till that a new enrolment does not restart.
+    #[schema(examples("A-000412"))]
     receipt_number: String,
     /// Free text for the whole order. Null when there is none.
     #[schema(required = true, examples("No ice"))]
@@ -226,6 +235,9 @@ pub(in crate::api) struct Sale {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10")
     )]
     device_id: String,
+    /// The name of the till now, not when it made the sale.
+    #[schema(min_length = 1, max_length = 100, examples("Till A"))]
+    device_name: String,
     /// The business date of `soldAt` by the cut-off and the time zone the outlet had then. A later change of the cut-off never moves it.
     #[schema(format = Date, examples("2026-12-20"))]
     business_date: String,
@@ -245,9 +257,10 @@ fn sale_example() -> Value {
         "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
         "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
         "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+        "staffName": "Siti",
         "soldAt": "2026-12-20T10:15:00.000Z",
         "orderNumber": "A-017",
-        "receiptNumber": "A01-000412",
+        "receiptNumber": "A-000412",
         "orderNote": null,
         "lines": [line_example()],
         "isTaxInclusive": false,
@@ -273,6 +286,7 @@ fn sale_example() -> Value {
         "changeAmount": 6_000,
         "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
         "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+        "deviceName": "Till A",
         "businessDate": "2026-12-20",
         "receivedAt": "2026-12-20T10:15:02.000Z",
         "status": "paid",
@@ -451,13 +465,15 @@ fn line_of(
         discounts,
         net_amount: row.net_amount,
         total_amount: row.total_amount,
+        is_pass_through: row.is_pass_through,
         cost_amount: row.cost_e4.and_then(|e4| costs.show(e4.into())),
         refunded_quantity: row.refunded_quantity,
         refunded_amount: row.refunded_amount,
     }
 }
 
-// The seven reads of a sale are all on the first columns of a key, `(tenant_id, sale_id, ...)`.
+// The reads of a sale are all on the first columns of a key, `(tenant_id, sale_id, ...)`, except the
+// names of its till and its staff member and of the tenders of its refunds, which go by their keys.
 async fn detail_of(tx: &TenantTx, row: sale::Model, costs: Costs) -> Result<Sale, ApiError> {
     let lines = sale_line::Entity::find()
         .filter(sale_line::Column::TenantId.eq(tx.tenant_id()))
@@ -481,10 +497,12 @@ async fn detail_of(tx: &TenantTx, row: sale::Model, costs: Costs) -> Result<Sale
         .remove(&row.id)
         .unwrap_or_default();
     let refunds = refunds::read::summaries_of(tx, row.id).await?;
+    let names = SaleNames::of(tx, std::slice::from_ref(&row)).await?;
     Ok(Sale {
         id: row.id.to_string(),
         shift_id: row.shift_id.to_string(),
         staff_id: row.staff_id.to_string(),
+        staff_name: names.staff.get(&row.staff_id).cloned(),
         sold_at: utc_text(row.sold_at),
         order_number: row.order_number.clone(),
         receipt_number: row.receipt_number.clone(),
@@ -516,6 +534,7 @@ async fn detail_of(tx: &TenantTx, row: sale::Model, costs: Costs) -> Result<Sale
         change_amount: row.change_amount,
         outlet_id: row.outlet_id.to_string(),
         device_id: row.device_id.to_string(),
+        device_name: names.device(&row)?,
         business_date: row.business_date.to_string(),
         received_at: utc_text(row.received_at),
         status: status_of(&row)?,
@@ -530,7 +549,7 @@ async fn detail_of(tx: &TenantTx, row: sale::Model, costs: Costs) -> Result<Sale
     operation_id = "getSale",
     tag = crate::api::SALES_TAG,
     summary = "Get a sale with its lines, taxes and payments",
-    description = "Returns one sale as the till pushed it, with its lines, the modifiers and discounts of each line, its taxes and its payments. A later change of the catalogue, a price, a staff name or a tender name never changes it. A user needs `sales.view`. A cashier device needs no permission and reads only the sales of its own outlet. A sale that does not exist, belongs to another tenant, or is in an outlet the caller does not work in answers 404 `E-400001`. `refundedQuantity` and `refundedAmount` of each line show what is refunded so far, and `status` is the refund state of the whole sale. `refunds` lists the refunds of the sale, oldest first, and is empty when there are none. `costAmount` of a line is null without `costs.view`, always for a device, and for a line that moved no stock. `flags` lists what the server found odd when it took the sale, in a fixed order. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
+    description = "Returns one sale as the till pushed it, with its lines, the modifiers and discounts of each line, its taxes and its payments. `staffName`, `deviceName` and the `tenderName` of each refund are the names now. No other rename or price change shows. A user needs `sales.view`. A cashier device needs no permission and reads only the sales of its own outlet. The server does not know who is signed in on the till, so the till shows sales only to a staff member whose role has `sales.refund` or `sales.view`. A sale that does not exist, belongs to another tenant, or is in an outlet the caller does not work in answers 404 `E-400001`. `refundedQuantity` and `refundedAmount` of each line show what is refunded so far, and `status` is the refund state of the whole sale. `refunds` lists the refunds of the sale, oldest first, and is empty when there are none. `costAmount` of a line is null without `costs.view`, always for a device, and when the cost is unknown. `flags` lists what the server found odd when it took the sale, in a fixed order. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
     params(("saleId" = String, Path, format = "uuid", description = "The sale.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01")),
     security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
@@ -551,7 +570,7 @@ pub(in crate::api) async fn get_sale(
     caller.require_view()?;
     let sale_id = path_uuid(&sale_id, "saleId")?;
 
-    let tx = TenantTx::begin(&database, caller.tenant_id())
+    let tx = TenantTx::begin_snapshot(&database, caller.tenant_id())
         .await
         .map_err(database_error)?;
     let row = sale::Entity::find_by_id((tx.tenant_id(), sale_id))

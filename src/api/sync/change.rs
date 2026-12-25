@@ -1,6 +1,6 @@
 // The writers' side of the change log that a till pulls: every write of an outlet, a role, a staff
-// profile, a discount, a category, an item, a modifier group or a modifier stamps the records it
-// changed in its own transaction.
+// profile, a discount, a category, an item, an ingredient, a modifier group or a modifier stamps the
+// records it changed in its own transaction.
 
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid};
 use serde::Serialize;
@@ -28,7 +28,7 @@ impl SyncChangeAction {
     }
 }
 
-/// The kind of record a change is about: an outlet, a role, a staff profile, a discount, a category, an item, a modifier group, a modifier or a cash refund.
+/// The kind of record a change is about: an outlet, a role, a staff profile, a discount, a category, an item, a modifier group, a modifier, a cash refund, an ingredient or a refund of a sale. Only the desktop cashier gets an ingredient. A client skips a kind that it does not know.
 // The value is also the `entity` column of `sync_change`.
 // The order of the variants is the order of a snapshot. A new entity goes last, and a parent comes
 // before its children.
@@ -45,11 +45,13 @@ pub(in crate::api) enum SyncEntityType {
     ModifierGroup,
     Modifier,
     CashRefund,
+    Ingredient,
+    SaleRefund,
 }
 
 impl SyncEntityType {
     // Every entity, in the order a snapshot pages through them.
-    pub(super) const ALL: [Self; 9] = [
+    pub(super) const ALL: [Self; 11] = [
         Self::Outlet,
         Self::Role,
         Self::StaffProfile,
@@ -59,6 +61,8 @@ impl SyncEntityType {
         Self::ModifierGroup,
         Self::Modifier,
         Self::CashRefund,
+        Self::Ingredient,
+        Self::SaleRefund,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -72,6 +76,8 @@ impl SyncEntityType {
             Self::ModifierGroup => "modifier_group",
             Self::Modifier => "modifier",
             Self::CashRefund => "cash_refund",
+            Self::Ingredient => "ingredient",
+            Self::SaleRefund => "sale_refund",
         }
     }
 
@@ -158,23 +164,23 @@ pub(in crate::api) async fn stamp_outlets(tx: &TenantTx, outlet_ids: &[Uuid]) ->
     stamp(tx, &changes).await
 }
 
-/// Stamps a cash refund in the scope of the outlet of its sale. Call it after the last write of the
-/// transaction.
-pub(in crate::api) async fn stamp_cash_refund(
+/// Stamps what a till pulls of refunds, `cash_refund` and `sale_refund`, each in the scope of the
+/// outlet of its sale, in the one statement that takes their versions, in the order given. An empty
+/// list takes no version. Call it after the last write of the transaction.
+pub(in crate::api) async fn stamp_refunds(
     tx: &TenantTx,
-    movement_id: Uuid,
-    outlet_id: Uuid,
+    records: &[(SyncEntityType, Uuid, Uuid)],
 ) -> Result<(), DbErr> {
-    stamp(
-        tx,
-        &[Change {
-            entity: SyncEntityType::CashRefund,
-            record_id: movement_id,
-            scope_outlet_id: outlet_id,
+    let changes: Vec<Change> = records
+        .iter()
+        .map(|&(entity, record_id, scope_outlet_id)| Change {
+            entity,
+            record_id,
+            scope_outlet_id,
             action: SyncChangeAction::Upsert,
-        }],
-    )
-    .await
+        })
+        .collect();
+    stamp(tx, &changes).await
 }
 
 /// Stamps a change of a record that every device of the tenant pulls (the nil scope).

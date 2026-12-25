@@ -158,6 +158,11 @@ async fn limit_and_filters_are_checked_before_the_log_is_read() {
         // PostgreSQL cannot hold a NUL in a text.
         ("entityType=%00", "entityType"),
         ("action=a%00b", "action"),
+        ("excludeAction=a%00b", "excludeAction"),
+        ("entityType=", "entityType"),
+        ("entityType=role,,staff", "entityType"),
+        ("entityType=role,", "entityType"),
+        ("entityType=a,b,c,d,e,f,g,h,i,j,k", "entityType"),
     ] {
         query_refused(&f.get(&format!("{AUDIT}?{query}"), &owner).await, field);
     }
@@ -210,6 +215,15 @@ async fn each_filter_is_an_exact_match_and_from_is_inclusive_and_to_exclusive() 
     assert_eq!(list("entityType=sale").await, [id(2), id(1)]);
     assert_eq!(list("entityType=sal").await, Vec::<String>::new());
     assert_eq!(list("action=shift.open").await, [id(3)]);
+    assert_eq!(list("entityType=shift,sale").await, [id(3), id(2), id(1)]);
+    assert_eq!(
+        list("entityType=shift,sale&excludeAction=sale.create").await,
+        [id(3)]
+    );
+    assert_eq!(
+        list("action=sale.create&excludeAction=sale.create").await,
+        Vec::<String>::new()
+    );
     assert_eq!(list(&format!("entityId={}", id(2))).await, [id(2)]);
     assert_eq!(
         list(&format!("actorStaffId={staff}&entityType=sale")).await,

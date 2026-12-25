@@ -14,6 +14,7 @@ use sqlx::PgConnection;
 use super::{
     APP_SIGN_IN, DEVICE_KEY_A, EMAIL, Inbox, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb,
     app_with_inbox, app_with_photos, app_with_slow_pins, post_json, run, scalar, send, sign_up,
+    until_waiting,
 };
 
 pub struct Fixture {
@@ -160,6 +161,14 @@ impl Fixture {
         self.call(Method::PUT, path, who, Some(body)).await
     }
 
+    // Replaces the item with the same fields and this typed cost.
+    pub async fn type_cost(&self, who: &SignedIn, item: u32, cost: &str) {
+        let path = item_path(item);
+        let mut body = ok(&self.get(&path, who).await).clone();
+        body["costAmount"] = json!(cost);
+        ok(&self.put(&path, who, &body).await);
+    }
+
     pub async fn patch(&self, path: &str, who: &SignedIn, body: &Value) -> Reply {
         self.call(Method::PATCH, path, who, Some(body)).await
     }
@@ -266,6 +275,15 @@ impl Fixture {
         (parse(before), parse(after))
     }
 
+    // Takes the permission from the Manager role.
+    pub async fn take_from_managers(&mut self, permission: &str) {
+        self.run(&format!(
+            "update role set permissions = array_remove(permissions, '{permission}')
+             where name = 'Manager'"
+        ))
+        .await;
+    }
+
     // The id of a role of the first tenant, by name.
     pub async fn role_id(&mut self, name: &str) -> String {
         self.scalar(&format!("select id::text from role where name = '{name}'"))
@@ -295,6 +313,22 @@ pub fn created(reply: &Reply) -> &Value {
     &reply.body["result"]
 }
 
+pub const PROFIT_FIELDS: [&str; 3] = ["costAmount", "grossProfitAmount", "uncostedAmount"];
+
+// The profit fields of the totals of a day. The item rows of the day must add up to them.
+pub fn profit(totals: &Value, items: &Value) -> Value {
+    let amount = |value: &Value| -> f64 {
+        let text = value.to_string();
+        text.trim_matches('"').parse().unwrap()
+    };
+    for field in PROFIT_FIELDS {
+        let rows = items.as_array().unwrap().iter();
+        let sum: f64 = rows.map(|row| amount(&row[field])).sum();
+        assert_eq!(sum, amount(&totals[field]), "{field}: {totals} {items}");
+    }
+    json!(PROFIT_FIELDS.map(|field| &totals[field]))
+}
+
 // The path of the operation that archives the outlet with the `id` number.
 pub fn archive_path(number: u32) -> String {
     format!("/outlets/{}/archive", id(number))
@@ -315,8 +349,8 @@ pub fn item_path(number: u32) -> String {
 pub fn item(number: u32, name: &str) -> Value {
     json!({
         "id": id(number), "name": name, "categoryId": null, "barcode": null, "price": 8000,
-        "unit": "pcs", "isStocked": false, "isIngredient": false, "isTaxed": true,
-        "isActive": true, "modifierGroupIds": [], "unavailableOutletIds": [],
+        "costAmount": null, "unit": "pcs", "isStocked": false, "isIngredient": false, "isTaxed": true,
+        "isActive": true, "saleKind": "goods", "modifierGroupIds": [], "unavailableOutletIds": [],
     })
 }
 
@@ -358,5 +392,12 @@ pub fn id(number: u32) -> String {
 // Commits the transaction of `held` after a pause, long enough for the waiting request to start.
 pub async fn commit_later(held: &mut PgConnection) {
     tokio::time::sleep(Duration::from_millis(300)).await;
+    run(held, "commit").await;
+}
+
+// Commits the transaction of `held` once `count` requests wait for a lock.
+pub async fn commit_once_waiting(f: &Fixture, held: &mut PgConnection, count: i64) {
+    let mut watch = f.db.connect("postgres").await;
+    until_waiting(&mut watch, count).await;
     run(held, "commit").await;
 }

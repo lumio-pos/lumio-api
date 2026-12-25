@@ -1,14 +1,14 @@
 use axum::response::Response;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, FromQueryResult, Order, PaginatorTrait,
-    QueryOrder, Select, Statement, Value,
+    ColumnTrait, ColumnType, ConnectionTrait, DbBackend, EntityTrait, FromQueryResult,
+    IntoSimpleExpr, Order, PaginatorTrait, QueryOrder, Select, Statement, Value,
+    sea_query::{Expr, Func},
 };
 
 use super::{
     envelope::Meta,
     error::{ApiError, database_error, invalid_query},
 };
-use crate::db::TenantTx;
 
 pub(super) const DEFAULT_PAGE_SIZE: u64 = 50;
 pub(super) const MAX_PAGE_SIZE: u64 = 200;
@@ -67,7 +67,7 @@ impl Paging {
     /// The rows of the page and the number of rows in all pages.
     pub(super) async fn fetch<E>(
         self,
-        tx: &TenantTx,
+        tx: &impl ConnectionTrait,
         select: Select<E>,
     ) -> Result<(Vec<E::Model>, u64), ApiError>
     where
@@ -89,7 +89,7 @@ impl Paging {
     /// subquery survives the wrapper that a generic paginator puts around it.
     pub(super) async fn fetch_sql<M>(
         self,
-        tx: &TenantTx,
+        tx: &impl ConnectionTrait,
         from_where: &str,
         order_by: &str,
         mut values: Vec<Value>,
@@ -178,7 +178,28 @@ impl Sort {
         } else {
             Order::Asc
         };
-        select.order_by(column, order).order_by_asc(id)
+        select.order_by(sort_key(column), order).order_by_asc(id)
+    }
+
+    /// The order of `apply` for `Paging::fetch_sql`, over a statement with the columns `name` and
+    /// `created_at`.
+    pub(super) fn order_by(self, id: &str) -> String {
+        let column = match self.field {
+            SortField::Name => "lower(name)",
+            SortField::CreatedAt => "created_at",
+        };
+        let direction = if self.descending { "desc" } else { "asc" };
+        format!("{column} {direction}, {id}")
+    }
+}
+
+/// What a list orders by for `column`: a text in lowercase. The database compares text by its own
+/// locale, and under `C.UTF-8` every name in lowercase comes after "Z".
+pub(super) fn sort_key<C: ColumnTrait>(column: C) -> Expr {
+    if matches!(column.def().get_column_type(), ColumnType::String(_)) {
+        Func::lower(column.into_expr()).into()
+    } else {
+        column.into_simple_expr()
     }
 }
 
@@ -235,9 +256,9 @@ impl<C: ColumnTrait> SortBy<C> {
         } else {
             Order::Asc
         };
-        then.iter()
-            .fold(select.order_by(self.column, order), |select, column| {
-                select.order_by_asc(*column)
-            })
+        then.iter().fold(
+            select.order_by(sort_key(self.column), order),
+            |select, column| select.order_by_asc(sort_key(*column)),
+        )
     }
 }

@@ -66,7 +66,12 @@ const ENROLMENT: Budget = Budget::new(20, HOUR);
 // owner app: it is still half a try a second for anyone guessing a 256-bit token.
 const DEVICE_REFRESH: Budget = Budget::new(300, Duration::from_secs(10 * 60));
 
-// One mailbox gets at most 3 sign-up emails an hour. 72 starts a day then give at most 5 + 71 = 76
+// The few staff of Lumio sign in to the console a few times a day. 20 in 10 minutes leaves room for
+// typing errors and for the first day of a new colleague, and one address still gets less than 3,000
+// tries a day (assessment).
+const PLATFORM_ACCESS: Budget = Budget::new(20, Duration::from_secs(10 * 60));
+
+// One mailbox gets at most 3 sign-up emails an hour. 72 codes a day then give at most 5 + 71 = 76
 // wrong codes (5 on the first code, then 1 per code), so a third party cannot reach the 100 wrong
 // codes in 24 hours that drops sign-ups for someone else's address.
 const START_PER_EMAIL: Budget = Budget::new(3, HOUR);
@@ -93,6 +98,11 @@ const BROWSER_ERRORS: Budget = Budget::new(30, Duration::from_secs(60));
 // release 1 and caps the log at about 3.6 MB a minute. Reports are best effort, so losing some in
 // a flood is acceptable (assessment).
 const BROWSER_ERRORS_TOTAL: Budget = Budget::new(60, Duration::from_secs(60));
+
+// `GET /openapi.json` answers anyone with the largest body the API has, and each answer is sent from
+// the one VM. A client reads it once, at build time, and the deploy asks once, so 30 in 10 minutes
+// is far above both (assessment).
+const OPENAPI_DOCUMENT: Budget = Budget::new(30, Duration::from_secs(10 * 60));
 
 // Every scanned address or invented email adds a key, so each map has a hard cap and never grows
 // past it. A key costs about 100 bytes, so a table is about 1 MB.
@@ -121,12 +131,15 @@ enum Group {
     Enrolment,
     DeviceRefresh,
     BrowserErrors,
+    PlatformAccess,
+    OpenApiDocument,
 }
 
 // The method of a row is the one that reaches a handler on its paths. Any other method gets 405
 // without work, and counting it would let any web page spend an address's budget with an image
-// tag. A request is counted only when both its method and its route match a row.
-const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 8] = [
+// tag. The one GET row can be spent that way, which costs its visitor only the document. A request
+// is counted only when both its method and its route match a row.
+const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 10] = [
     (
         Group::Registration,
         REGISTRATION,
@@ -179,6 +192,22 @@ const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 8] = [
         BROWSER_ERRORS,
         Method::POST,
         &["/browser-errors"],
+    ),
+    (
+        Group::PlatformAccess,
+        PLATFORM_ACCESS,
+        Method::POST,
+        &[
+            "/platform/auth/sign-in",
+            "/platform/auth/setup/start",
+            "/platform/auth/setup",
+        ],
+    ),
+    (
+        Group::OpenApiDocument,
+        OPENAPI_DOCUMENT,
+        Method::GET,
+        &["/openapi.json"],
     ),
 ];
 
@@ -255,6 +284,9 @@ impl<K: Eq + Hash> Table<K> {
 #[derive(Default)]
 struct Tables {
     clients: Table<(Group, Option<IpAddr>)>,
+    // Apart from `clients`, because any web page can make its visitors ask for the document, and
+    // their addresses must not take the keys of a sign-in.
+    openapi_clients: Table<(Group, Option<IpAddr>)>,
     // The hash of the normalised address, so the map never holds an address.
     emails: Table<(EmailGroup, [u8; 32])>,
     devices: Table<Uuid>,
@@ -262,11 +294,24 @@ struct Tables {
     browser_errors: Table<()>,
 }
 
-/// Fixed-window counters for the sign-up, sign-in, password, staff PIN, device and browser error
-/// routes, for the PIN checks of a device and for the browser error reports of the whole service,
-/// kept in memory in one process. The numbers are the constants above.
+/// Fixed-window counters for the sign-up, sign-in, password, staff PIN, device, browser error,
+/// console access and OpenAPI document routes, for the PIN checks of a device and for the browser
+/// error reports of the whole service, kept in memory in one process. The numbers are the constants
+/// above.
 #[derive(Clone, Default)]
 pub(super) struct RateLimiter(Arc<Mutex<Tables>>);
+
+// Plus-addressing reaches one mailbox, so its aliases share one budget.
+fn mailbox_key(email: &Email) -> [u8; 32] {
+    let address = email.as_str();
+    let mailbox = match address.split_once('@') {
+        Some((local, domain)) => {
+            format!("{}@{domain}", local.split('+').next().unwrap_or(local))
+        }
+        None => address.to_owned(),
+    };
+    Sha256::digest(mailbox.as_bytes()).into()
+}
 
 impl RateLimiter {
     pub(super) fn new() -> Self {
@@ -282,13 +327,17 @@ impl RateLimiter {
     fn check_client(&self, group: Group, address: IpAddr, now: Instant) -> Result<(), Duration> {
         let budget = group.budget();
         let mut tables = self.lock();
+        let clients = match group {
+            Group::OpenApiDocument => &mut tables.openapi_clients,
+            _ => &mut tables.clients,
+        };
         let key = (group, Some(address));
-        if tables.clients.has_room(&key, now) {
-            tables.clients.count(key, budget, now)
+        if clients.has_room(&key, now) {
+            clients.count(key, budget, now)
         } else {
             let overflow = Budget::new(budget.limit * OVERFLOW_CLIENTS, budget.window);
             // Not capped: there is one such key per group.
-            tables.clients.count((group, None), overflow, now)
+            clients.count((group, None), overflow, now)
         }
     }
 
@@ -301,15 +350,7 @@ impl RateLimiter {
         email: &Email,
         now: Instant,
     ) -> bool {
-        // Plus-addressing reaches one mailbox, so its aliases share one budget.
-        let address = email.as_str();
-        let mailbox = match address.split_once('@') {
-            Some((local, domain)) => {
-                format!("{}@{domain}", local.split('+').next().unwrap_or(local))
-            }
-            None => address.to_owned(),
-        };
-        let key = (group, Sha256::digest(mailbox.as_bytes()).into());
+        let key = (group, mailbox_key(email));
         let mut tables = self.lock();
         // A full table lets a new address through: the budget of a mailbox is a courtesy to its
         // owner, and refusing would silently drop honest mail whenever an attacker fills the
@@ -318,6 +359,14 @@ impl RateLimiter {
             return true;
         }
         tables.emails.count(key, group.budget(), now).is_ok()
+    }
+
+    /// Takes back what `email_within_budget` counted, for a request that caused no mail.
+    pub(super) fn give_back_email(&self, group: EmailGroup, email: &Email) {
+        let key = (group, mailbox_key(email));
+        if let Some(window) = self.lock().emails.windows.get_mut(&key) {
+            window.give_back();
+        }
     }
 
     /// Counts one browser error report against the budget of the whole service, and says how long
@@ -405,6 +454,21 @@ mod tests {
         }
         assert_eq!(Group::of(&Method::POST, "/api/auth/sign-in/email"), None);
         assert_eq!(Group::of(&Method::PUT, "/staff/{staffId}"), None);
+    }
+
+    #[test]
+    fn a_flood_on_the_document_leaves_the_keys_of_a_sign_in_free() {
+        let limiter = RateLimiter::new();
+        let now = Instant::now();
+        for n in 0..MAX_KEYS as u32 {
+            limiter
+                .check_client(Group::OpenApiDocument, ip(n), now)
+                .unwrap();
+        }
+        // More than the shared bucket of the newcomers would allow.
+        for n in 0..=SIGN_IN.limit * OVERFLOW_CLIENTS {
+            sign_in(&limiter, ip(n), now).unwrap();
+        }
     }
 
     #[test]

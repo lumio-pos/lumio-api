@@ -3,7 +3,8 @@
 
 use axum::response::Response;
 use sea_orm::{
-    DbBackend, FromQueryResult, Statement, Value,
+    ColIdx, DbBackend, DbErr, FromQueryResult, QueryResult, Statement, TryGetError, TryGetable,
+    Value,
     prelude::{TimeDate, Uuid},
 };
 
@@ -16,6 +17,20 @@ use crate::{
     db::TenantTx,
 };
 
+/// A sum of costs in ten-thousandths of a rupiah. The column is `numeric`, and a statement selects it
+/// as text, because the driver reads no `numeric` without a decimal crate.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CostSum(pub(super) i128);
+
+impl TryGetable for CostSum {
+    fn try_get_by<I: ColIdx>(row: &QueryResult, index: I) -> Result<Self, TryGetError> {
+        let text = String::try_get_by(row, index)?;
+        text.parse()
+            .map(Self)
+            .map_err(|error| DbErr::Type(format!("a sum of costs, {text}: {error}")).into())
+    }
+}
+
 /// The amounts of a group of sales, as the rollup holds them.
 #[derive(Default, FromQueryResult)]
 pub(in crate::api) struct Totals {
@@ -26,11 +41,14 @@ pub(in crate::api) struct Totals {
     pub(super) total_amount: i64,
     pub(super) refund_amount: i64,
     pub(super) refund_tax_amount: i64,
+    pub(super) pass_through_amount: i64,
+    pub(super) costed_amount: i64,
+    pub(super) cost_e4: CostSum,
 }
 
 // A sum that no real range reaches, which is a fault of the data and not of the request.
 pub(super) fn past_range() -> ApiError {
-    tracing::error!("a figure of a sales report does not fit 64 bits");
+    tracing::error!("a figure of a report does not fit its type");
     ApiError::Internal
 }
 
@@ -39,6 +57,24 @@ impl Totals {
     pub(super) fn sales_excluding_tax(&self) -> Result<i64, ApiError> {
         self.total_amount
             .checked_sub(self.tax_amount)
+            .ok_or_else(past_range)
+    }
+
+    /// The sales less the refunds, both without PBJT.
+    pub(super) fn income(&self) -> Result<i64, ApiError> {
+        let refunds = self
+            .refund_amount
+            .checked_sub(self.refund_tax_amount)
+            .ok_or_else(past_range)?;
+        self.sales_excluding_tax()?
+            .checked_sub(refunds)
+            .ok_or_else(past_range)
+    }
+
+    /// The part of the income whose cost is unknown.
+    pub(super) fn uncosted(&self) -> Result<i64, ApiError> {
+        self.income()?
+            .checked_sub(self.costed_amount)
             .ok_or_else(past_range)
     }
 
@@ -54,8 +90,19 @@ impl Totals {
             refund_tax_amount: self
                 .refund_tax_amount
                 .checked_add(other.refund_tax_amount)?,
+            pass_through_amount: self
+                .pass_through_amount
+                .checked_add(other.pass_through_amount)?,
+            costed_amount: self.costed_amount.checked_add(other.costed_amount)?,
+            cost_e4: CostSum(self.cost_e4.0.checked_add(other.cost_e4.0)?),
         })
     }
+}
+
+/// The gross profit in ten-thousandths of a rupiah: the income whose cost is known less that cost.
+/// The one place of the formula.
+pub(super) fn gross_profit_e4(costed_amount: i64, cost_e4: CostSum) -> i128 {
+    i128::from(costed_amount) * 10_000 - cost_e4.0
 }
 
 /// The rollup of one outlet and one business date.
@@ -87,16 +134,21 @@ pub(super) struct ItemLine {
     pub(super) quantity: i64,
     pub(super) items_amount: i64,
     pub(super) discount_amount: i64,
+    pub(super) pass_through_amount: i64,
+    pub(super) costed_amount: i64,
+    pub(super) uncosted_amount: i64,
+    pub(super) cost_e4: CostSum,
 }
 
 /// The columns of a summary line, which the report and the export read the same way.
 pub(super) const SUMMARY_COLUMNS: &str = "r.business_date, r.outlet_id, r.sales_count, \
      r.items_amount, r.discount_amount, r.tax_amount, r.total_amount, r.refund_amount, \
-     r.refund_tax_amount";
+     r.refund_tax_amount, r.pass_through_amount, r.costed_amount, r.cost_e4::text as cost_e4";
 
 /// The columns of an item line.
 pub(super) const ITEM_COLUMNS: &str = "r.business_date, r.outlet_id, r.item_id, r.item_name, \
-     r.quantity, r.items_amount, r.discount_amount";
+     r.quantity, r.items_amount, r.discount_amount, r.pass_through_amount, r.costed_amount, \
+     r.uncosted_amount, r.cost_e4::text as cost_e4";
 
 /// The filter of every report read: the tenant, the dates, and the outlets of the caller, which
 /// are the outlet asked for or all those the caller works in. Takes `$1` to `$4`.
@@ -151,6 +203,74 @@ pub(super) async fn item_lines(
         .await
 }
 
+/// The sum of the rollup rows of one item over the dates and the outlets of a range.
+#[derive(FromQueryResult)]
+pub(super) struct ItemTotalLine {
+    pub(super) item_id: Uuid,
+    pub(super) item_name: String,
+    pub(super) quantity: i64,
+    pub(super) items_amount: i64,
+    pub(super) discount_amount: i64,
+    pub(super) pass_through_amount: i64,
+    pub(super) costed_amount: i64,
+    pub(super) uncosted_amount: i64,
+    pub(super) cost_e4: CostSum,
+}
+
+/// The page of items that the filter of the range holds, with the number of items in all pages. An
+/// item has the name of its latest business date, and of the greatest outlet id on that date.
+pub(super) async fn item_total_lines(
+    tx: &TenantTx,
+    paging: Paging,
+    order_by: &str,
+    range: &DateRange,
+    outlet_ids: &[Uuid],
+) -> Result<(Vec<ItemTotalLine>, u64), ApiError> {
+    paging
+        .fetch_sql::<ItemTotalLine>(
+            tx,
+            &format!(
+                "select r.item_id,
+                     (array_agg(r.item_name order by r.business_date desc, r.outlet_id desc))[1]
+                         as item_name,
+                     sum(r.quantity)::bigint as quantity,
+                     sum(r.items_amount)::bigint as items_amount,
+                     sum(r.discount_amount)::bigint as discount_amount,
+                     sum(r.pass_through_amount)::bigint as pass_through_amount,
+                     sum(r.costed_amount)::bigint as costed_amount,
+                     sum(r.uncosted_amount)::bigint as uncosted_amount,
+                     sum(r.cost_e4)::text as cost_e4
+                 from daily_item_sales_rollup r
+                 where {RANGE_FILTER}
+                 group by r.item_id"
+            ),
+            order_by,
+            range_values(tx, range, outlet_ids),
+        )
+        .await
+}
+
+/// The `order by` of the item totals: the sort field, then the item.
+pub(super) fn item_total_order(sort: Option<&str>) -> Result<String, Response> {
+    let sort = sort.unwrap_or("-itemsAmount");
+    let (direction, name) = sort
+        .strip_prefix('-')
+        .map_or(("asc", sort), |name| ("desc", name));
+    let column = match name {
+        "quantity" => "quantity",
+        "itemsAmount" => "items_amount",
+        "passThroughAmount" => "pass_through_amount",
+        _ => {
+            return Err(invalid_query(
+                "sort",
+                "`sort` is `quantity`, `itemsAmount` or `passThroughAmount`, with `-` in front for descending order."
+                    .to_owned(),
+            ));
+        }
+    };
+    Ok(format!("{column} {direction}, item_id"))
+}
+
 const TIES: &str = "r.business_date, r.outlet_id, r.item_id";
 
 /// The `order by` of the item list: the sort field, then the date, the outlet and the item from
@@ -164,10 +284,11 @@ pub(super) fn item_order(sort: Option<&str>) -> Result<String, Response> {
         "businessDate" => ("r.business_date", "r.outlet_id, r.item_id"),
         "quantity" => ("r.quantity", TIES),
         "itemsAmount" => ("r.items_amount", TIES),
+        "passThroughAmount" => ("r.pass_through_amount", TIES),
         _ => {
             return Err(invalid_query(
                 "sort",
-                "`sort` is `businessDate`, `quantity` or `itemsAmount`, with `-` in front for descending order."
+                "`sort` is `businessDate`, `quantity`, `itemsAmount` or `passThroughAmount`, with `-` in front for descending order."
                     .to_owned(),
             ));
         }
@@ -196,6 +317,10 @@ mod tests {
         assert_eq!(
             order(Some("-businessDate")).as_deref(),
             Some("r.business_date desc, r.outlet_id, r.item_id")
+        );
+        assert_eq!(
+            order(Some("-passThroughAmount")).as_deref(),
+            Some("r.pass_through_amount desc, r.business_date, r.outlet_id, r.item_id")
         );
     }
 

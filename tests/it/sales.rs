@@ -12,9 +12,9 @@ use crate::common::{
     APP_SIGN_IN, EMAIL, PASSWORD, Reply, SignedIn, assert_error, assert_not_signed_in, bearer,
     denied,
     device::{KEY_A, KEY_B, Till, revoke_path},
-    fixture::{Fixture, ITEMS, column, created, id, item, ok},
-    out_of_scope, post_json, query_refused, send, sign_up,
-    sync::{COFFEE, Ctx, bill, cash_and_qris, changed, statuses, till_shop},
+    fixture::{Fixture, ITEMS, column, commit_later, created, id, item, ok},
+    out_of_scope, post_json, query_refused, run, send, sign_up,
+    sync::{COFFEE, Counter, Ctx, bill, cash_and_qris, changed, statuses, till_shop},
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -46,13 +46,6 @@ fn ids(reply: &Reply) -> Vec<&str> {
 
 fn sale_ids(numbers: &[u32]) -> Vec<String> {
     numbers.iter().map(|n| sale_id(*n)).collect()
-}
-
-// One till with the context of its operations and the sequence of the next one.
-struct Counter {
-    till: Till,
-    ctx: Ctx,
-    next: i64,
 }
 
 struct Shop {
@@ -405,15 +398,12 @@ async fn a_cost_shows_only_to_a_user_with_the_cost_permission() {
     let mut s = shop().await;
     let payload = s.two_lines(1, 1);
     s.sell(0, payload).await;
-    s.f.run(
-        "update role set permissions = array_remove(permissions, 'costs.view')
-           where name = 'Manager'",
-    )
-    .await;
+    s.f.take_from_managers("costs.view").await;
     let manager = s.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
     let f = &s.f;
 
-    // Two coffees at 625.25 cost 1250.5. The bread moved no stock, so it has no cost.
+    // Two coffees at 625.25 cost 1250.5. The bread is not stocked and has no typed cost, so its cost
+    // is unknown.
     let costs = |reply: &Reply| -> Vec<Value> {
         ok(reply)["lines"]
             .as_array()
@@ -551,6 +541,9 @@ async fn the_date_filters_bound_the_business_date_and_include_both_days() {
     assert_eq!(count(format!("businessDateTo={date}")).await, 5);
     assert_eq!(count(format!("businessDateFrom={after}")).await, 0);
     assert_eq!(count(format!("businessDateTo={before}")).await, 0);
+    // The bound on the instant reaches past both ends of the calendar.
+    let all = "businessDateFrom=0001-01-01&businessDateTo=9999-12-31";
+    assert_eq!(count(all.to_owned()).await, 5);
 
     for (query, field) in [
         (
@@ -817,6 +810,34 @@ async fn the_flags_of_a_sale_come_in_a_fixed_order_and_their_reasons_stay_hidden
     assert!(!reply.body.to_string().contains("E-4000"), "{}", reply.body);
 }
 
+// The dates of the list also bound `sold_at`, so the first and the last instant of a business date
+// in the zones and with the cut-offs furthest apart must stay inside the bound.
+#[tokio::test]
+async fn a_business_date_lists_its_first_and_its_last_instant() {
+    let mut s = shop().await;
+    for (outlet, zone, cutoff) in [(1, "Asia/Jayapura", "00:00"), (2, "Asia/Jakarta", "23:59")] {
+        s.f.run(&format!(
+            "update outlet_business_day set time_zone = '{zone}', business_day_cutoff = '{cutoff}'
+             where outlet_id = '{}'",
+            id(outlet)
+        ))
+        .await;
+    }
+    for (which, n, at) in [
+        (0, 1, "2020-01-09T15:00:00Z"),
+        (0, 2, "2020-01-10T14:59:59.999999Z"),
+        (1, 3, "2020-01-10T16:59:00Z"),
+        (1, 4, "2020-01-11T16:58:59.999999Z"),
+    ] {
+        let payload = changed(s.bill(n, which as u32 + 1), &[("/soldAt", json!(at))]);
+        s.sell(which, payload).await;
+    }
+    let day = s
+        .list("businessDateFrom=2020-01-10&businessDateTo=2020-01-10")
+        .await;
+    assert_eq!(ids(&day), sale_ids(&[4, 3, 2, 1]));
+}
+
 #[tokio::test]
 async fn a_sale_of_another_tenant_is_not_listed_or_found() {
     let mut s = shop().await;
@@ -832,4 +853,73 @@ async fn a_sale_of_another_tenant_is_not_listed_or_found() {
         &s.f.get(&format!("{SALES}/not-an-id"), &s.owner).await,
         "saleId",
     );
+}
+
+#[tokio::test]
+async fn a_shift_and_a_sale_read_during_a_write_add_up() {
+    let mut s = shop().await;
+    let payload = s.bill(1, 1);
+    s.sell(0, payload).await;
+
+    // The read of the payments waits for this transaction, after the row above them is read.
+    let mut other = s.f.hold("lock table sale_tender").await;
+    run(
+        &mut other,
+        "update sale_tender set amount = amount + 25000;
+         update sale set total_amount = total_amount + 25000;
+         update shift set cash_sales = cash_sales + 25000",
+    )
+    .await;
+    let path = format!("/shifts/{}", id(1001));
+    let read = async { s.f.get(&path, &s.owner).await };
+    let (reply, ()) = tokio::join!(read, commit_later(&mut other));
+    let shift = ok(&reply);
+    assert_eq!(
+        shift["cashBreakdown"]["cashSales"],
+        shift["tenderTotals"][0]["paidAmount"]
+    );
+
+    let mut other = s.f.hold("lock table sale_tender").await;
+    run(
+        &mut other,
+        "update sale_tender set amount = amount + 25000;
+         update sale set total_amount = total_amount + 25000",
+    )
+    .await;
+    let path = sale_path(1);
+    let read = async { s.f.get(&path, &s.owner).await };
+    let (reply, ()) = tokio::join!(read, commit_later(&mut other));
+    let sale = ok(&reply);
+    assert_eq!(sale["totalAmount"], sale["tenders"][0]["amount"]);
+}
+
+#[tokio::test]
+async fn a_sale_shows_the_names_of_the_staff_member_and_the_till_as_they_are_now() {
+    let mut s = shop().await;
+    let bill = s.bill(1, 1);
+    s.sell(0, bill).await;
+    let mut unknown = s.bill(2, 1);
+    unknown["staffId"] = json!(id(99));
+    s.sell(0, unknown).await;
+    let staff = s.counters[0].ctx.staff.clone();
+    let device = s.counters[0].till.device.device.clone();
+    s.f.run(&format!(
+        "update staff set name = 'Siti Baru' where id = '{staff}'"
+    ))
+    .await;
+    s.f.run(&format!(
+        "update device set name = 'Kasir depan' where id = '{device}'"
+    ))
+    .await;
+
+    let list = s.list("sort=soldAt").await;
+    let rows = ok(&list);
+    assert_eq!(column(rows, "deviceName"), ["Kasir depan", "Kasir depan"]);
+    assert_eq!(rows[0]["staffName"], "Siti Baru");
+    assert_eq!(rows[1]["staffName"], Value::Null);
+    for (n, name) in [(1, json!("Siti Baru")), (2, Value::Null)] {
+        let reply = s.f.get(&sale_path(n), &s.owner).await;
+        assert_eq!(ok(&reply)["staffName"], name);
+        assert_eq!(ok(&reply)["deviceName"], "Kasir depan");
+    }
 }

@@ -82,8 +82,8 @@ pub(in crate::api) async fn tender_totals(
         Scope::Day(day) => (DAY_SALES, DAY_REFUNDS, day_values(tx, day)),
     };
     // The amount of a payment is what was applied to the bill, so for cash it is already less the
-    // change and nothing is taken off again. The name and the kind are those of the latest payment.
-    // A refund of 0 pays nothing back, so it makes no row of its own.
+    // change and nothing is taken off again. The name and the kind are those of the payment in the
+    // latest sale. A refund of 0 pays nothing back, so it makes no row of its own.
     let rows = TotalRow::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
         format!(
@@ -113,7 +113,7 @@ pub(in crate::api) async fn tender_totals(
              from paid p
              full join refunded f on f.tender_id = p.tender_id
              left join tender d on d.tenant_id = $1 and d.id = f.tender_id
-             order by tender_name, tender_id"
+             order by lower(coalesce(p.name, d.name::text)), tender_id"
         ),
         values,
     ))

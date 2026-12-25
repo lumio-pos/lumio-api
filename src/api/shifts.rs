@@ -17,37 +17,34 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use utoipa::{
-    IntoParams, ToSchema,
-    openapi::{ObjectBuilder, Ref, Schema, Type, schema::OneOfBuilder},
-};
+use utoipa::{IntoParams, ToSchema, openapi::Schema};
 
 use super::{
     business_dates::filter_range,
     cursor::{Cursor, CursorPaging, order_of},
-    envelope::{Meta, array_result, object_result, success_body},
+    envelope::{Meta, array_result, nullable_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest,
         InvalidQueryOrCursorRequest, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
-        PermissionRefused, WriteRefused, database_error, internal, invalid_field,
-        response_examples, response_type,
+        PermissionRefused, WriteRefused, database_error, internal, response_examples,
+        response_type,
     },
-    fields::{display_text, path_uuid, uuid_param},
+    fields::{display_text, path_uuid, rupiah, stored_name, uuid_param},
     json::ApiJson,
     paging::{Paging, SortBy},
-    principal::{AnyPrincipal, Principal},
+    principal::{AnyPrincipal, Principal, StaffPrincipal},
     query::ApiQuery,
     read_only::ensure_writable,
     subscription::utc_text,
     tenders::TenderKind,
 };
 use crate::{
-    audit::{self, Actor},
+    audit,
     db::{
         Database, TenantTx,
         entity::{cash_movement, device, shift, staff},
     },
-    identity::Session,
+    identity::Person,
     permission::Permission,
 };
 
@@ -92,31 +89,25 @@ fn opened_by() -> Schema {
 }
 
 fn closed_by() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name("StaffRef"))
-        .description(Some(
-            "Who closed the shift: the staff member signed in on the till, or the manager who closed it from the back office. Null while the shift is open.",
-        ))
-        .examples([staff_ref_example()])
-        .into()
+    nullable_result(
+        "StaffRef",
+        "Who closed the shift: the staff member signed in on the till, or the manager who closed it from the back office. Null while the shift is open.",
+        staff_ref_example(),
+    )
 }
 
 fn close_source() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name("ShiftCloseSource"))
-        .description(Some(
-            "Where the close came from. Null while the shift is open.",
-        ))
-        .examples([json!("device")])
-        .into()
+    nullable_result(
+        "ShiftCloseSource",
+        "Where the close came from. Null while the shift is open.",
+        json!("device"),
+    )
 }
 
 fn created_by() -> Schema {
     object_result(
         "StaffRef",
-        "The staff member who was signed in on the till.",
+        "The staff member who was signed in on the till. For a cash refund, the one who made the refund, also from the back office.",
         staff_ref_example(),
     )
 }
@@ -178,11 +169,11 @@ impl ShiftCloseSource {
 /// A fact about a shift that the server accepted and that the owner should look at.
 ///
 /// - `second_open_on_device`: the shift was opened while another shift of the same till was still open. Both are kept, and a sale that names either is accepted.
-/// - `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement and the cash of a sale still count in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.
-/// - `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept.
+/// - `ops_after_close`: a close, a cash movement, a sale or a pushed refund arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement and the cash of a sale or a refund still count in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.
+/// - `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.
 /// - `clock_out_of_range`: the time the till gave for an operation is more than 5 minutes after the server received it, or more than 7 days before.
-/// - `unknown_reference`: the operation names a shift or a staff member the server does not know.
-/// - `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent.
+/// - `unknown_reference`: the operation names a shift or a staff member the server does not know, or it is a refund that the server could not store because it does not know the sale, a line, the tender or the staff member. The cash of that refund still counts in `expectedCash`.
+/// - `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent. It is also raised when a cash record has a `reason` the server does not know, which is stored as null.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("ops_after_close"))]
@@ -294,6 +285,14 @@ pub(super) struct Shift {
     cash_difference: Option<i64>,
     #[schema(schema_with = flags_schema)]
     flags: Vec<ShiftFlag>,
+    /// The reason the manager gave when closing the shift from the back office. Null while open and when `closeSource` is `device`.
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 200,
+        examples("The till was lost")
+    )]
+    force_close_note: Option<String>,
 }
 
 pub(in crate::api) fn shift_example() -> Value {
@@ -316,6 +315,7 @@ pub(in crate::api) fn shift_example() -> Value {
         "countedCash": 745_000,
         "cashDifference": -5000,
         "flags": ["ops_after_close"],
+        "forceCloseNote": null,
     })
 }
 
@@ -348,7 +348,7 @@ pub(super) struct TenderTotal {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30")
     )]
     tender_id: String,
-    /// The name of the tender as the till sent it with the latest payment. For a tender that was only refunded, the name the tender has now.
+    /// The name of the tender as the till sent it in the latest sale, by `soldAt`, that was paid with it. For a tender that was only refunded, the name the tender has now.
     #[schema(max_length = 1000, examples("Tunai"))]
     tender_name: String,
     #[schema(inline)]
@@ -453,11 +453,55 @@ impl CashMovementKind {
     }
 }
 
+/// Why cash moved in or out of a drawer.
+///
+/// - `stock_purchase`: goods bought for the shop to sell. The name of the seller goes in the note.
+/// - `expense`: a cost of the shop, such as electricity. The only reason that lowers the net profit.
+/// - `bank_deposit`: cash taken to the bank of the shop.
+/// - `owner_withdrawal`: cash the owner took.
+/// - `float_added`: change money added to the drawer.
+/// - `cash_withdrawal`: cash handed to a customer who paid for it by transfer or QRIS.
+/// - `other`: anything else.
+#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(examples("float_added"))]
+pub(in crate::api) enum CashMovementReason {
+    StockPurchase,
+    Expense,
+    BankDeposit,
+    OwnerWithdrawal,
+    FloatAdded,
+    CashWithdrawal,
+    Other,
+}
+
+impl CashMovementReason {
+    pub(in crate::api) fn name(self) -> &'static str {
+        match self {
+            Self::StockPurchase => "stock_purchase",
+            Self::Expense => "expense",
+            Self::BankDeposit => "bank_deposit",
+            Self::OwnerWithdrawal => "owner_withdrawal",
+            Self::FloatAdded => "float_added",
+            Self::CashWithdrawal => "cash_withdrawal",
+            Self::Other => "other",
+        }
+    }
+}
+
+pub(in crate::api) fn movement_reason() -> Schema {
+    nullable_result(
+        "CashMovementReason",
+        "Why the cash moved. Null for a cash refund and for a record of a till that sends no reason. A value the server does not know is stored as null and raises `value_out_of_range`, which the shift does not show when the record arrived before its `shift.open`.",
+        json!("float_added"),
+    )
+}
+
 /// Cash put in or taken out of a drawer during a shift.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct CashMovement {
-    /// Movement id, made on the till, or by the server for a cash refund.
+    /// Movement id, made on the till. A cash refund has the id of the refund.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -476,12 +520,14 @@ pub(in crate::api) struct CashMovement {
     /// The amount in rupiah, positive when the till follows its rules. The kind gives the direction. A till that sent 0 or a negative number is flagged `value_out_of_range` on the shift, and the number stays.
     #[schema(format = Int64, examples(10_000))]
     amount: i64,
-    /// The reason the cashier typed, up to 200 characters when the till follows its rules. Null for a cash refund.
+    /// The text the cashier typed, up to 200 characters when the till follows its rules. Null for a cash refund.
     #[schema(required = true, examples("Change for the parking attendant"))]
     note: Option<String>,
+    #[schema(required = true, schema_with = movement_reason)]
+    reason: Option<CashMovementReason>,
     #[schema(schema_with = created_by)]
     created_by: StaffRef,
-    /// The till clock when the movement was made.
+    /// The till clock when the movement was made. For a cash refund of `createRefund`, the server clock.
     #[schema(format = DateTime, examples("2026-12-20T10:15:00.000Z"))]
     created_at: String,
     /// The server clock when it received the movement.
@@ -498,12 +544,17 @@ impl CashMovement {
     ) -> Result<Self, ApiError> {
         let kind = CashMovementKind::from_name(&row.kind)
             .ok_or_else(|| internal("cash movement kind", &row.kind))?;
+        let reason = row
+            .reason
+            .map(|name| stored_name("cash movement reason", &name))
+            .transpose()?;
         Ok(Self {
             id: row.id.to_string(),
             shift_id: row.shift_id.to_string(),
             kind,
             amount: row.amount,
             note: row.note,
+            reason,
             created_by: staff_ref(row.created_by, names),
             created_at: utc_text(row.created_at),
             received_at: utc_text(row.received_at),
@@ -511,13 +562,14 @@ impl CashMovement {
     }
 }
 
-fn movement_example() -> Value {
+pub(in crate::api) fn movement_example() -> Value {
     json!({
         "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e20",
         "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
         "kind": "pay_in",
         "amount": 10_000,
         "note": "Change for the parking attendant",
+        "reason": "float_added",
         "createdBy": staff_ref_example(),
         "createdAt": "2026-12-20T10:15:00.000Z",
         "receivedAt": "2026-12-20T10:15:02.000Z",
@@ -588,6 +640,9 @@ pub(super) struct ShiftListQuery {
     /// Only the shifts in this state.
     #[param(inline, example = "open")]
     status: Option<ShiftStatus>,
+    /// `true` lists the shifts whose `cashDifference` is not 0, and `false` those where it is 0. A shift that is open, or was closed without a count, has no difference and is in neither. Absent lists all.
+    #[param(example = true)]
+    has_cash_difference: Option<bool>,
     /// Only the shifts whose business date is this day or later, written `YYYY-MM-DD`.
     #[param(format = Date, example = "2026-12-01")]
     business_date_from: Option<String>,
@@ -617,19 +672,20 @@ pub(super) struct CashMovementListQuery {
 
 response_examples!(
     ListShiftsRefused,
-    "The user lacks `shifts.view` (`E-110011`), or `outletId` is not an outlet the user works in (`E-180002`).",
+    "The signed-in user or the staff member of a cashier device lacks `shifts.view` (`E-110011`), or `outletId` is not an outlet the user works in, or not the one of the device (`E-180002`).",
     [
         (
             "permission",
-            "The user lacks the permission.",
+            "The user or the staff member lacks the permission.",
             ApiError::PermissionDenied
         ),
         (
             "outOfScope",
-            "The outlet is outside the user's outlets.",
+            "The outlet is outside the caller's outlets.",
             ApiError::OutletOutOfScope
         ),
-    ]
+    ],
+    staff_on_till
 );
 
 response_type!(
@@ -648,12 +704,12 @@ response_type!(
 // same moment waits for this one.
 async fn find(
     tx: &TenantTx,
-    session: &Session,
+    person: &Person,
     shift_id: Uuid,
     lock: bool,
 ) -> Result<shift::Model, ApiError> {
     let mut select = shift::Entity::find_by_id((tx.tenant_id(), shift_id))
-        .filter(session.outlet_filter(shift::Column::OutletId));
+        .filter(person.outlet_filter(shift::Column::OutletId));
     if lock {
         select = select.lock(LockType::NoKeyUpdate);
     }
@@ -677,20 +733,25 @@ pub(in crate::api) async fn staff_names(
     Ok(rows.into_iter().map(|row| (row.id, row.name)).collect())
 }
 
+pub(in crate::api) async fn device_names(
+    tx: &TenantTx,
+    ids: impl IntoIterator<Item = Uuid>,
+) -> Result<HashMap<Uuid, String>, ApiError> {
+    let ids: BTreeSet<Uuid> = ids.into_iter().collect();
+    let rows = device::Entity::find()
+        .filter(device::Column::Id.is_in(ids))
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    Ok(rows.into_iter().map(|row| (row.id, row.name)).collect())
+}
+
 // The names a shift shows: the till and the staff members, looked up once for a page.
 async fn lookups(
     tx: &TenantTx,
     rows: &[shift::Model],
 ) -> Result<(HashMap<Uuid, String>, HashMap<Uuid, String>), ApiError> {
-    let device_ids: BTreeSet<Uuid> = rows.iter().map(|row| row.device_id).collect();
-    let devices = device::Entity::find()
-        .filter(device::Column::Id.is_in(device_ids))
-        .all(tx)
-        .await
-        .map_err(database_error)?
-        .into_iter()
-        .map(|row| (row.id, row.name))
-        .collect();
+    let devices = device_names(tx, rows.iter().map(|row| row.device_id)).await?;
     let names = staff_names(
         tx,
         rows.iter()
@@ -720,6 +781,11 @@ fn shift_of(
     let device_name = devices
         .get(&row.device_id)
         .ok_or_else(|| internal("device", &row.device_id.to_string()))?;
+    // A close from the till that follows a force close keeps the note of the manager in the row.
+    let force_close_note = row
+        .force_close_note
+        .clone()
+        .filter(|_| matches!(close_source, Some(ShiftCloseSource::BackOffice)));
     Ok(Shift {
         id: row.id.to_string(),
         outlet_id: row.outlet_id.to_string(),
@@ -739,6 +805,7 @@ fn shift_of(
         counted_cash: row.counted_cash,
         cash_difference: row.cash_difference,
         flags: flags.into_iter().collect(),
+        force_close_note,
     })
 }
 
@@ -772,9 +839,9 @@ async fn detail_of(tx: &TenantTx, row: shift::Model) -> Result<ShiftDetail, ApiE
     operation_id = "listShifts",
     tag = crate::api::SHIFTS_TAG,
     summary = "List the shifts of the outlets the user can see",
-    description = "Returns one page of shifts of the outlets the user works in, as the tills have pushed them, so a shift on a till that has not synced is missing or still open. It needs `shifts.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. The filters combine with and, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort` or `status` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so shifts opened at the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether shifts follow, and `meta.nextCursor` is the `cursor` of the next page. It works when the tenant is `read_only`.",
-    params(ShiftListQuery),
-    security(("session" = []), ("bearer" = [])),
+    description = "Returns one page of shifts of the outlets the user works in, as the tills have pushed them, so a shift on a till that has not synced is missing or still open. It needs `shifts.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A cashier device calls it for its staff member, in its own outlet only. `hasCashDifference` lists by `cashDifference`: `true` not 0, `false` 0, and a shift with no difference is in neither. The filters combine with and, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort` or `status` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so shifts opened at the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether shifts follow, and `meta.nextCursor` is the `cursor` of the next page. It works when the tenant is `read_only`.",
+    params(ShiftListQuery, StaffPrincipal),
+    security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of shifts.", body = ShiftListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryOrCursorRequest)),
@@ -785,7 +852,7 @@ async fn detail_of(tx: &TenantTx, row: shift::Model) -> Result<ShiftDetail, ApiE
     ),
 )]
 pub(super) async fn list_shifts(
-    principal: AnyPrincipal,
+    principal: StaffPrincipal<AnyPrincipal>,
     State(database): State<Database>,
     query: Result<ApiQuery<ShiftListQuery>, Response>,
 ) -> Result<Json<ShiftListBody>, Response> {
@@ -795,12 +862,12 @@ pub(super) async fn list_shifts(
     let order = order_of(query.sort.as_deref(), "openedAt")?;
     let outlet_id = uuid_param(query.outlet_id.as_deref(), "outletId")?;
     let device_id = uuid_param(query.device_id.as_deref(), "deviceId")?;
-    let session = &principal.session;
-    if outlet_id.is_some_and(|id| !session.outlet_ids.contains(&id)) {
+    let person = principal.person_for_read();
+    if outlet_id.is_some_and(|id| !person.outlet_ids.contains(&id)) {
         return Err(ApiError::OutletOutOfScope.into());
     }
 
-    let mut select = shift::Entity::find().filter(session.outlet_filter(shift::Column::OutletId));
+    let mut select = shift::Entity::find().filter(person.outlet_filter(shift::Column::OutletId));
     if let Some(outlet_id) = outlet_id {
         select = select.filter(shift::Column::OutletId.eq(outlet_id));
     }
@@ -810,15 +877,22 @@ pub(super) async fn list_shifts(
     if let Some(status) = query.status {
         select = select.filter(shift::Column::Status.eq(status.name()));
     }
+    // A null difference matches neither comparison.
+    match query.has_cash_difference {
+        Some(true) => select = select.filter(shift::Column::CashDifference.ne(0)),
+        Some(false) => select = select.filter(shift::Column::CashDifference.eq(0)),
+        None => {}
+    }
     let select = filter_range(
         select,
         shift::Column::BusinessDate,
+        shift::Column::OpenedAt,
         query.business_date_from.as_deref(),
         query.business_date_to.as_deref(),
     )?;
     let select = paging.page(select, order, shift::Column::OpenedAt, shift::Column::Id);
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
+    let tx = TenantTx::begin(&database, person.tenant_id)
         .await
         .map_err(database_error)?;
     let mut rows = select.all(&tx).await.map_err(database_error)?;
@@ -856,7 +930,7 @@ pub(super) async fn get_shift(
     let shift_id = path_uuid(&shift_id, "shiftId")?;
     let session = &principal.session;
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
+    let tx = TenantTx::begin_snapshot(&database, session.tenant_id)
         .await
         .map_err(database_error)?;
     let row = find(&tx, session, shift_id, false).await?;
@@ -934,7 +1008,7 @@ pub(super) async fn list_shift_cash_movements(
     operation_id = "forceCloseShift",
     tag = crate::api::SHIFTS_TAG,
     summary = "Close a shift from the back office",
-    description = "Closes a shift that sits on a till the manager cannot reach, such as a lost one. It needs `shifts.force-close`. The shift gets `closeSource` `back_office`, `closedBy` the signed-in user and `closedAt` the server clock. `countedCash` is the count the manager gives, and when it is null the shift has no `cashDifference`. A shift that is closed already answers 409 `E-150003`, so a repeat is refused. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. A tenant in `read_only` gets 403 `E-100010`. A close, a cash movement or a sale that the till pushes for this shift later is accepted and flags the shift `ops_after_close`, and a close from the till replaces the count of the manager in the shift. The write is recorded as `shift.force_close`, with the count and the note.",
+    description = "Closes a shift that sits on a till the manager cannot reach, such as a lost one. It needs `shifts.force-close`. The shift gets `closeSource` `back_office`, `closedBy` the signed-in user and `closedAt` the server clock. `countedCash` is the count the manager gives, and when it is null the shift has no `cashDifference`. A shift that is closed already answers 409 `E-150003`, so a repeat is refused. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. A tenant in `read_only` gets 403 `E-100010`. A close, a cash movement, a sale or a refund that the till pushes for this shift later is accepted and flags the shift `ops_after_close`, and a close from the till replaces the count of the manager in the shift. The write is recorded as `shift.force_close`, with the count and the note.",
     params(("shiftId" = String, Path, format = "uuid", description = "The shift.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10")),
     request_body(
         content = ShiftForceCloseRequest,
@@ -964,13 +1038,8 @@ pub(super) async fn force_close_shift(
     let ApiJson(body) = body?;
     let shift_id = path_uuid(&shift_id, "shiftId")?;
     let note = display_text(body.note, "note", NOTE_MAX)?;
-    if let Some(counted) = body.counted_cash
-        && !(0..=MAX_AMOUNT).contains(&counted)
-    {
-        return Err(invalid_field(
-            "countedCash",
-            format!("`countedCash` is from 0 to {MAX_AMOUNT}."),
-        ));
+    if let Some(counted) = body.counted_cash {
+        rupiah(counted, 0..=MAX_AMOUNT, "countedCash")?;
     }
     let session = &principal.session;
 
@@ -1001,7 +1070,7 @@ pub(super) async fn force_close_shift(
     .map_err(database_error)?;
     audit::record(
         &tx,
-        Actor::Staff(session.staff_id),
+        session.actor(),
         "shift.force_close",
         "shift",
         shift_id,

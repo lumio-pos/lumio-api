@@ -9,7 +9,7 @@ use axum::{
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
     QuerySelect, Set,
-    prelude::{Expr, TimeDateTimeWithTimeZone, TimeTime, Uuid},
+    prelude::{Expr, TimeDate, TimeDateTimeWithTimeZone, TimeTime, Uuid},
     sea_query::LockType,
 };
 use serde::{Deserialize, Deserializer};
@@ -32,21 +32,21 @@ use super::{
     fields::{body_uuid, display_text, path_uuid},
     json::ApiJson,
     paging::{Paging, Sort},
-    principal::{AnyPrincipal, Principal},
+    principal::{AnyPrincipal, Principal, StaffPrincipal},
     query::ApiQuery,
-    read_only::ensure_writable,
+    read_only::{ensure_can_create_outlet, ensure_writable},
     receipt_settings,
     subscription::utc_text,
     sync::change::{SyncChangeAction, stamp_outlet},
     tenders,
 };
 use crate::{
-    audit::{self, Actor, Changes},
+    audit::{self, Changes},
     db::{
         Database, TenantTx,
         entity::{device, legal_entity, outlet},
     },
-    identity,
+    identity::Person,
     permission::Permission,
 };
 
@@ -68,7 +68,7 @@ pub(super) struct Outlet {
     /// Name shown in every client. Not unique.
     #[schema(min_length = 1, max_length = 100, examples("Kedai Pusat"))]
     name: String,
-    /// Street address for the receipt and the back office. Null means none.
+    /// Street address, shown in the back office. A receipt prints `headerText` of the receipt settings, not this. Null means none.
     #[schema(
         required = true,
         min_length = 1,
@@ -100,6 +100,9 @@ pub(super) struct Outlet {
     /// The instant from which the latest change of `timeZone` or `businessDayCutoff` applies. Instants before it keep the earlier values. Null when they never changed. A value in the future means a change is waiting.
     #[schema(required = true, format = DateTime, examples("2026-12-20T21:00:00.000Z"))]
     business_day_effective_from: Option<String>,
+    /// The business date of the outlet at the time of the request, by the time zone and the cut-off in force then. While a change is waiting, these are not the values of `timeZone` and `businessDayCutoff`.
+    #[schema(format = Date, examples("2026-12-20"))]
+    current_business_date: String,
     /// False when the outlet is archived: no new device, staff assignment or enrolment code, kept for history and reports.
     #[schema(examples(true))]
     is_active: bool,
@@ -121,6 +124,7 @@ fn outlet_example() -> serde_json::Value {
         "timeZone": "Asia/Makassar",
         "businessDayCutoff": "04:00",
         "businessDayEffectiveFrom": null,
+        "currentBusinessDate": "2026-12-20",
         "isActive": true,
         "createdAt": "2026-12-19T09:00:00.000Z",
         "updatedAt": "2026-12-19T09:00:00.000Z",
@@ -278,6 +282,52 @@ response_examples!(
 );
 
 response_examples!(
+    pub(super) StaffOutletReadRefused,
+    "The signed-in user or the staff member of a cashier device lacks the permission the operation needs (`E-110011`), or the outlet is outside the outlets the user works in, or another one than that of the device (`E-180002`).",
+    [
+        (
+            "permission",
+            "The user or the staff member lacks the permission.",
+            ApiError::PermissionDenied
+        ),
+        (
+            "outOfScope",
+            "The outlet is outside the caller's outlets.",
+            ApiError::OutletOutOfScope
+        ),
+    ],
+    staff_on_till
+);
+
+response_examples!(
+    pub(super) StaffOutletWriteRefused,
+    "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a cashier device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another one than that of the device (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+    [
+        (
+            "crossSite",
+            "The request comes from another site.",
+            ApiError::CrossSiteRequest
+        ),
+        (
+            "permission",
+            "The user or the staff member lacks the permission.",
+            ApiError::PermissionDenied
+        ),
+        (
+            "outOfScope",
+            "The outlet is outside the caller's outlets.",
+            ApiError::OutletOutOfScope
+        ),
+        (
+            "readOnly",
+            "The tenant is read-only.",
+            ApiError::TenantReadOnly
+        ),
+    ],
+    staff_on_till
+);
+
+response_examples!(
     OutletWriteRefused,
     "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or a user who does not work in all outlets creating one (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
     [
@@ -355,26 +405,26 @@ response_type!(
 /// sees what the first wrote. `NO KEY UPDATE` leaves the inserts that point at the outlet alone.
 pub(super) async fn find_in_scope(
     tx: &TenantTx,
-    session: &identity::Session,
+    person: &Person,
     id: Uuid,
     lock: bool,
 ) -> Result<outlet::Model, ApiError> {
-    find_locked_in_scope(tx, session, id, lock.then_some(LockType::NoKeyUpdate)).await
+    find_locked_in_scope(tx, person, id, lock.then_some(LockType::NoKeyUpdate)).await
 }
 
 /// As `find_in_scope`, with a `SHARE` lock: it waits for a write that holds the outlet, and holds
 /// off the archive and the edits that need `NO KEY UPDATE`, but not another reader that shares it.
 pub(super) async fn find_shared_in_scope(
     tx: &TenantTx,
-    session: &identity::Session,
+    person: &Person,
     id: Uuid,
 ) -> Result<outlet::Model, ApiError> {
-    find_locked_in_scope(tx, session, id, Some(LockType::Share)).await
+    find_locked_in_scope(tx, person, id, Some(LockType::Share)).await
 }
 
 async fn find_locked_in_scope(
     tx: &TenantTx,
-    session: &identity::Session,
+    person: &Person,
     id: Uuid,
     lock: Option<LockType>,
 ) -> Result<outlet::Model, ApiError> {
@@ -387,7 +437,7 @@ async fn find_locked_in_scope(
         .await
         .map_err(database_error)?
         .ok_or(ApiError::OutletNotFound)?;
-    if !session.outlet_ids.contains(&id) {
+    if !person.outlet_ids.contains(&id) {
         return Err(ApiError::OutletOutOfScope);
     }
     Ok(row)
@@ -407,8 +457,13 @@ pub(super) fn schedule_of(row: &outlet::Model) -> Result<Schedule, ApiError> {
 fn view(
     row: outlet::Model,
     changes: &HashMap<Uuid, TimeDateTimeWithTimeZone>,
+    todays: &HashMap<Uuid, TimeDate>,
 ) -> Result<Outlet, ApiError> {
     let schedule = schedule_of(&row)?;
+    let today = todays.get(&row.id).ok_or_else(|| {
+        tracing::error!(outlet_id = %row.id, "the outlet has no business day schedule");
+        ApiError::Internal
+    })?;
     Ok(Outlet {
         id: row.id.to_string(),
         name: row.name,
@@ -418,6 +473,7 @@ fn view(
         time_zone: schedule.zone,
         business_day_cutoff: business_day::cutoff_text(schedule.cutoff),
         business_day_effective_from: changes.get(&row.id).copied().map(utc_text),
+        current_business_date: today.to_string(),
         is_active: row.archived_at.is_none(),
         created_at: utc_text(row.created_at),
         updated_at: utc_text(row.updated_at),
@@ -426,7 +482,8 @@ fn view(
 
 async fn one(tx: &TenantTx, row: outlet::Model) -> Result<Outlet, ApiError> {
     let changes = business_day::latest_changes(tx, &[row.id]).await?;
-    view(row, &changes)
+    let todays = business_day::todays(tx, &[row.id]).await?;
+    view(row, &changes, &todays)
 }
 
 async fn ensure_legal_entity(tx: &TenantTx, id: Uuid) -> Result<(), Response> {
@@ -541,7 +598,7 @@ pub(super) async fn list_outlets(
         .transpose()?;
 
     let mut select = outlet::Entity::find();
-    if !principal.session.has_all_outlets {
+    if !principal.session.has_all_outlets() {
         select =
             select.filter(outlet::Column::Id.is_in(principal.session.outlet_ids.iter().copied()));
     }
@@ -566,10 +623,11 @@ pub(super) async fn list_outlets(
     let (rows, total) = paging.fetch(&tx, select).await?;
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
     let changes = business_day::latest_changes(&tx, &ids).await?;
+    let todays = business_day::todays(&tx, &ids).await?;
     tx.commit().await.map_err(database_error)?;
     let outlets = rows
         .into_iter()
-        .map(|row| view(row, &changes))
+        .map(|row| view(row, &changes, &todays))
         .collect::<Result<_, _>>()?;
     Ok(Json(OutletListBody::new(outlets, paging.meta(total))))
 }
@@ -580,30 +638,34 @@ pub(super) async fn list_outlets(
     operation_id = "getOutlet",
     tag = super::OUTLETS_TAG,
     summary = "Get an outlet",
-    description = "Returns one outlet, archived or not. It needs `outlets.view`. An outlet that exists but is not among the outlets the user works in answers 403 `E-180002`, and an unknown outlet, or one of another tenant, answers 404 `E-180001`.",
-    params(("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
-    security(("session" = []), ("bearer" = [])),
+    description = "Returns one outlet, archived or not. It needs `outlets.view`. An outlet that exists but is not among the outlets the user works in answers 403 `E-180002`, and an unknown outlet, or one of another tenant, answers 404 `E-180001`. A cashier device calls it for its staff member, in its own outlet only.",
+    params(
+        ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
+        StaffPrincipal,
+    ),
+    security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
         (status = OK, description = "The outlet.", body = OutletBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(OutletReadRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletReadRefused)),
         (status = NOT_FOUND, response = inline(OutletMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn get_outlet(
-    principal: AnyPrincipal,
+    principal: StaffPrincipal<AnyPrincipal>,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
 ) -> Result<Json<OutletBody>, Response> {
     principal.require(Permission::OutletsView)?;
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
+    let person = principal.person_for_read();
+    let tx = TenantTx::begin(&database, person.tenant_id)
         .await
         .map_err(database_error)?;
-    let row = find_in_scope(&tx, &principal.session, outlet_id, false).await?;
+    let row = find_in_scope(&tx, person, outlet_id, false).await?;
     let outlet = one(&tx, row).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(OutletBody::new(outlet, Meta::default())))
@@ -615,7 +677,7 @@ pub(super) async fn get_outlet(
     operation_id = "createOutlet",
     tag = super::OUTLETS_TAG,
     summary = "Create an outlet",
-    description = "Creates an outlet with the `id` the client made. It needs `outlets.manage`, and a user who works in some outlets only gets 403 `E-180002`, because the new outlet would be outside their scope. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored outlet and changes nothing, and the same `id` with other values answers 409 `E-100009`. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The new outlet starts with no devices and no staff, accepts the cash tender only, and has no PBJT rate of its own. Adding an outlet changes the next invoice. The write is recorded as `outlet.create`.",
+    description = "Creates an outlet with the `id` the client made. It needs `outlets.manage`, and a user who works in some outlets only gets 403 `E-180002`, because the new outlet would be outside their scope. A tenant in `read_only` gets 403 `E-100010`, except that one with no outlet that is not archived may create one, so that it can be invoiced and pay. A repeat of the same `id` with the same values answers 200 with the stored outlet and changes nothing, and the same `id` with other values answers 409 `E-100009`. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The new outlet starts with no devices and no staff, accepts the cash tender only, and has no PBJT rate of its own. Adding an outlet changes the next invoice. The write is recorded as `outlet.create`.",
     request_body(
         content = OutletCreate,
         description = "The new outlet.",
@@ -655,7 +717,7 @@ pub(super) async fn create_outlet(
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
         .map_err(database_error)?;
-    ensure_writable(&tx).await?;
+    ensure_can_create_outlet(&tx, new.id).await?;
     if let Some(legal_entity_id) = new.legal_entity_id {
         ensure_legal_entity(&tx, legal_entity_id).await?;
     }
@@ -682,7 +744,7 @@ pub(super) async fn create_outlet(
             receipt_settings::start_outlet(&tx, new.id).await?;
             audit::record(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "outlet.create",
                 "outlet",
                 new.id,
@@ -769,19 +831,22 @@ impl OutletUpdate {
     operation_id = "updateOutlet",
     tag = super::OUTLETS_TAG,
     summary = "Change an outlet",
-    description = "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so the business date that starts at T1 runs until T2. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
-    params(("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
+    description = "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so a business date around the change can be shorter or longer than 24 hours. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. A cashier device calls it for its staff member, in its own outlet only, and `timeZone`, `businessDayCutoff` or `legalEntityId` in its body is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
+    params(
+        ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
+        StaffPrincipal,
+    ),
     request_body(
         content = OutletUpdate,
         description = "The fields to change.",
         example = json!({"businessDayCutoff": "05:00", "phone": null}),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = OK, description = "The outlet after the change.", body = OutletBody),
         (status = BAD_REQUEST, response = inline(InvalidBodyOrPathRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(OutletWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletWriteRefused)),
         (status = NOT_FOUND, response = inline(OutletMissing)),
         (status = CONFLICT, response = inline(UpdateOutletConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -790,7 +855,7 @@ impl OutletUpdate {
     ),
 )]
 pub(super) async fn update_outlet(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
     body: Result<ApiJson<OutletUpdate>, Response>,
@@ -798,13 +863,18 @@ pub(super) async fn update_outlet(
     principal.require(Permission::OutletsManage)?;
     let ApiJson(body) = body?;
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
+    principal.refuse_from_till(&[
+        ("legalEntityId", body.legal_entity_id.is_some()),
+        ("timeZone", body.time_zone.is_some()),
+        ("businessDayCutoff", body.business_day_cutoff.is_some()),
+    ])?;
     let change = body.check()?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_write(&database, Permission::OutletsManage)
+        .await?;
     ensure_writable(&tx).await?;
-    let row = find_in_scope(&tx, &principal.session, outlet_id, true).await?;
+    let row = find_in_scope(&tx, &person, outlet_id, true).await?;
     if row.archived_at.is_some() {
         return Err(ApiError::OutletArchived.into());
     }
@@ -863,13 +933,7 @@ pub(super) async fn update_outlet(
         }
         let updated = active.update(&tx).await.map_err(database_error)?;
         changes
-            .write(
-                &tx,
-                Actor::Staff(principal.session.staff_id),
-                "outlet.update",
-                "outlet",
-                outlet_id,
-            )
+            .write(&tx, person.actor(), "outlet.update", "outlet", outlet_id)
             .await
             .map_err(database_error)?;
         // The stamp is the last statement, so the read comes before it.
@@ -946,7 +1010,7 @@ pub(super) async fn archive_outlet(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "outlet.archive",
                 "outlet",
                 outlet_id,

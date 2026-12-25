@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::RangeInclusive};
 
 use axum::response::Response;
 use sea_orm::prelude::Uuid;
@@ -28,11 +28,36 @@ pub(super) fn display_text(
     }
 }
 
+/// The last part of a path in a message, so `lines.0.quantity` says `quantity`.
+pub(super) fn field_name(path: &str) -> &str {
+    path.rsplit('.').next().unwrap_or(path)
+}
+
+/// An amount field of a body, in whole rupiah inside `range`.
+pub(super) fn rupiah(
+    amount: i64,
+    range: RangeInclusive<i64>,
+    field: impl Into<Cow<'static, str>>,
+) -> Result<i64, Response> {
+    if range.contains(&amount) {
+        Ok(amount)
+    } else {
+        let field = field.into();
+        let message = format!(
+            "`{}` is from {} to {}.",
+            field_name(&field),
+            range.start(),
+            range.end()
+        );
+        Err(invalid_field(field, message))
+    }
+}
+
 /// A text field of a body that may be absent or null, which is no text. Any other text is
 /// `display_text`.
 pub(super) fn optional_text(
     raw: Option<String>,
-    field: &'static str,
+    field: impl Into<Cow<'static, str>>,
     max: usize,
 ) -> Result<Option<String>, Response> {
     raw.map(|text| display_text(text, field, max)).transpose()

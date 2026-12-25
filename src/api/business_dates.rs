@@ -4,10 +4,11 @@
 use axum::response::Response;
 use sea_orm::{
     ColumnTrait, ExprTrait, QueryFilter,
+    prelude::TimeDate,
     sea_query::{Alias, Expr, SimpleExpr},
 };
 
-use super::error::invalid_query;
+use super::error::{invalid_field, invalid_query};
 
 /// The most days one list or report call covers between `businessDateFrom` and `businessDateTo`,
 /// both included.
@@ -24,21 +25,27 @@ fn is_date(text: &str) -> bool {
         })
 }
 
-/// A date parameter that is written `YYYY-MM-DD` and is a day that exists. Returns the day number
-/// of `day_number`. The check is in the code, not the database, so each bound names itself.
-pub(super) fn check_date(text: &str, field: &'static str) -> Result<i64, Response> {
+// The date that is written `YYYY-MM-DD` and is a day that exists, or what is wrong with it. The check
+// is in the code, not the database, so each bound names itself and a range that is refused costs no
+// round trip.
+fn parse_date(text: &str, field: &str) -> Result<TimeDate, String> {
     if !is_date(text) {
-        return Err(invalid_query(
-            field,
-            format!("`{field}` is a date written `YYYY-MM-DD`, such as `2026-12-20`."),
+        return Err(format!(
+            "`{field}` is a date written `YYYY-MM-DD`, such as `2026-12-20`."
         ));
     }
-    day_number(text).ok_or_else(|| {
-        invalid_query(
-            field,
-            format!("`{field}` is a day that exists, such as `2026-12-20`."),
-        )
-    })
+    calendar_date(text)
+        .ok_or_else(|| format!("`{field}` is a day that exists, such as `2026-12-20`."))
+}
+
+/// A date parameter that is written `YYYY-MM-DD` and is a day that exists.
+pub(super) fn check_date(text: &str, field: &'static str) -> Result<TimeDate, Response> {
+    parse_date(text, field).map_err(|message| invalid_query(field, message))
+}
+
+/// `check_date` for a date in a body.
+pub(super) fn body_date(text: &str, field: &'static str) -> Result<TimeDate, Response> {
+    parse_date(text, field).map_err(|message| invalid_field(field, message))
 }
 
 /// A `from` after the `to`. Two dates in the contract shape compare as text.
@@ -52,48 +59,28 @@ pub(super) fn check_order(from: &str, to: &str) -> Result<(), Response> {
     Ok(())
 }
 
-// The number of days from 0000-03-01 to a date written `YYYY-MM-DD`, or none when no such day
-// exists. Dates are compared and counted in the code, so a range that is refused costs no round
-// trip. PostgreSQL has no year 0, so year 0 is no day either. It is written out because `time`,
-// which has this, is not a direct dependency of the crate. It matches PostgreSQL for every
-// four-digit year, so it must grow with `is_date` if that ever takes more digits.
-fn day_number(text: &str) -> Option<i64> {
-    let year: i64 = text.get(0..4)?.parse().ok()?;
-    let month: i64 = text.get(5..7)?.parse().ok()?;
-    let day: i64 = text.get(8..10)?.parse().ok()?;
-    if year == 0 || !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
-        return None;
-    }
-    // The year starts in March, so the leap day is the last day of the year.
-    let shifted_year = if month <= 2 { year - 1 } else { year };
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    Some(
-        shifted_year * 365 + shifted_year / 4 - shifted_year / 100
-            + shifted_year / 400
-            + day_of_year,
-    )
+// PostgreSQL has no year 0, so year 0 is no day either.
+fn calendar_date(text: &str) -> Option<TimeDate> {
+    let year: i32 = text.get(0..4)?.parse().ok().filter(|year| *year != 0)?;
+    let month: u8 = text.get(5..7)?.parse().ok()?;
+    let day = text.get(8..10)?.parse().ok()?;
+    TimeDate::from_calendar_date(year, month.try_into().ok()?, day).ok()
 }
 
-fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
-
-fn date_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response> {
+/// The date of a query parameter as SQL.
+pub(super) fn date_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response> {
     check_date(text, field)?;
     Ok(Expr::value(text.to_owned()).cast_as(Alias::new("date")))
 }
 
 /// `select` limited to the days from `from` to `to` of `column`, each bound being optional. A bound
 /// that is not written `YYYY-MM-DD` or is a day that does not exist, or a `from` after the `to`,
-/// answers `E-100008`.
-pub(super) fn filter_range<S: QueryFilter>(
+/// answers `E-100008`. `instant` is the time that `column` was worked out from, the one the list is
+/// ordered by.
+pub(super) fn filter_range<S: QueryFilter, C: ColumnTrait>(
     select: S,
-    column: impl ColumnTrait,
+    column: C,
+    instant: C,
     from: Option<&str>,
     to: Option<&str>,
 ) -> Result<S, Response> {
@@ -101,11 +88,24 @@ pub(super) fn filter_range<S: QueryFilter>(
         check_order(from, to)?;
     }
     let mut select = select;
+    // `business_date` is in no index that gives the order of a list, so a range far in the past
+    // would walk the index of `instant` from today. The bound on `instant` stops that. The three
+    // outlet zones are UTC+7 to UTC+9 and a cut-off is under a day, so a business date starts at 9
+    // hours before its UTC midnight at the earliest and ends 7 hours before the UTC midnight 2 days
+    // later at the latest.
     if let Some(from) = from {
-        select = select.filter(Expr::col(column).gte(date_bound(from, "businessDateFrom")?));
+        let from = date_bound(from, "businessDateFrom")?;
+        let start = Expr::cust_with_expr("($1 - 1)::timestamp at time zone 'UTC'", from.clone());
+        select = select
+            .filter(Expr::col(column).gte(from))
+            .filter(Expr::col(instant).gte(start));
     }
     if let Some(to) = to {
-        select = select.filter(Expr::col(column).lte(date_bound(to, "businessDateTo")?));
+        let to = date_bound(to, "businessDateTo")?;
+        let end = Expr::cust_with_expr("($1 + 2)::timestamp at time zone 'UTC'", to.clone());
+        select = select
+            .filter(Expr::col(column).lte(to))
+            .filter(Expr::col(instant).lt(end));
     }
     Ok(select)
 }
@@ -147,7 +147,7 @@ mod tests {
             ("0001-01-01", "0001-01-02"),
         ] {
             assert_eq!(
-                day_number(later).unwrap() - day_number(earlier).unwrap(),
+                (calendar_date(later).unwrap() - calendar_date(earlier).unwrap()).whole_days(),
                 1,
                 "{earlier} {later}"
             );
@@ -166,10 +166,10 @@ mod tests {
             "0000-01-01",
             "2100-02-29",
         ] {
-            assert_eq!(day_number(text), None, "{text}");
+            assert_eq!(calendar_date(text), None, "{text}");
         }
-        assert!(day_number("2028-02-29").is_some());
-        assert!(day_number("2000-02-29").is_some());
+        assert!(calendar_date("2028-02-29").is_some());
+        assert!(calendar_date("2000-02-29").is_some());
     }
 
     #[tokio::test]

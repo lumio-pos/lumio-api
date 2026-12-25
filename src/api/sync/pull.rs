@@ -16,18 +16,12 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use utoipa::{
-    ToSchema,
-    openapi::{
-        Ref, Schema, Type,
-        schema::{AllOfBuilder, SchemaType},
-    },
-};
+use utoipa::{ToSchema, openapi::Schema};
 
 use super::{
     body::{
-        self, Body, DeviceItem, DeviceModifier, DeviceModifierGroup, DeviceOutletConfig,
-        DeviceStaffProfile, Puller, Which,
+        self, Body, DeviceIngredient, DeviceItem, DeviceModifier, DeviceModifierGroup,
+        DeviceOutletConfig, DeviceSaleRefund, DeviceStaffProfile, Puller, Which,
     },
     change::{SyncChangeAction, SyncEntityType},
     contact,
@@ -39,7 +33,7 @@ use crate::{
         categories::Category,
         devices::principal::DevicePrincipal,
         discounts::Discount,
-        envelope::{Meta, array_result, object_result, success_body},
+        envelope::{Meta, array_result, nullable_result, object_result, success_body},
         error::{
             ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge, database_error,
             invalid_field, response_examples, response_type,
@@ -109,7 +103,7 @@ pub(in crate::api) struct SyncPullRequest {
     /// The version of the app, such as `1.4.2`: 1 to 4 numbers of up to 9 digits, separated by dots.
     #[schema(min_length = 1, max_length = 39, examples("1.4.2"))]
     client_version: String,
-    /// The `nextCursor` of the last page applied. Null for the first sync. A cursor the server does not accept starts a full download, so a client never needs to read it.
+    /// The `nextCursor` of the last page stored. Null for the first sync. A cursor the server does not accept starts a full download, so a client never needs to read it.
     #[schema(max_length = 512, examples(json!(null)))]
     cursor: Option<String>,
     /// Most changes in one page.
@@ -216,6 +210,12 @@ pub(in crate::api) struct SyncPullChange {
     modifier: Option<DeviceModifier>,
     #[schema(schema_with = cash_refund_body)]
     cash_refund: Option<CashMovement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(schema_with = ingredient_body)]
+    ingredient: Option<DeviceIngredient>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(schema_with = sale_refund_body)]
+    sale_refund: Option<DeviceSaleRefund>,
 }
 
 pub(super) fn device_state_example() -> serde_json::Value {
@@ -247,12 +247,7 @@ fn changes() -> Schema {
 
 // A body is a reference or null, and a reference cannot carry a description of its own.
 pub(super) fn nullable_body(name: &str, description: &str) -> Schema {
-    AllOfBuilder::new()
-        .item(Ref::from_schema_name(name))
-        .schema_type(SchemaType::Array(vec![Type::Object, Type::Null]))
-        .description(Some(description))
-        .examples([serde_json::Value::Null])
-        .into()
+    nullable_result(name, description, serde_json::Value::Null)
 }
 
 fn outlet_body() -> Schema {
@@ -314,7 +309,21 @@ fn modifier_body() -> Schema {
 fn cash_refund_body() -> Schema {
     nullable_body(
         "CashMovement",
-        "Filled when `entity` is `cash_refund` and `action` is `upsert`, else null. It is cash the server paid back from a shift of this device, so the device adds it to the cash refunds of that shift once, by `id`. A cash refund of another device is never sent, and a cash refund is never a `delete`.",
+        "Filled when `entity` is `cash_refund` and `action` is `upsert`, else null. It is cash paid back from a shift of this device, so the device adds it to the cash refunds of that shift once, by `id`, which is the id of the refund. A refund that the device made itself has the same id, and when the amounts differ this one is right. A refund that the device pushed is not sent, except in a full download. A cash refund of another device is never sent, and a cash refund is never a `delete`.",
+    )
+}
+
+fn ingredient_body() -> Schema {
+    nullable_body(
+        "DeviceIngredient",
+        "Filled when `entity` is `ingredient` and `action` is `upsert`, else absent. Only the desktop cashier gets it.",
+    )
+}
+
+fn sale_refund_body() -> Schema {
+    nullable_body(
+        "DeviceSaleRefund",
+        "Filled when `entity` is `sale_refund` and `action` is `upsert`, else absent. It is a refund of a sale that this device made, whoever refunded and by any tender. The device counts what is left of each line from its own refunds and these, each once by `id`. A refund of the sale of another device is never sent, and a refund is never a `delete`.",
     )
 }
 
@@ -339,6 +348,8 @@ impl SyncPullChange {
             modifier_group: None,
             modifier: None,
             cash_refund: None,
+            ingredient: None,
+            sale_refund: None,
         };
         match body {
             Some(Body::Outlet(outlet)) => change.outlet = Some(outlet),
@@ -350,6 +361,8 @@ impl SyncPullChange {
             Some(Body::ModifierGroup(group)) => change.modifier_group = Some(group),
             Some(Body::Modifier(modifier)) => change.modifier = Some(modifier),
             Some(Body::CashRefund(movement)) => change.cash_refund = Some(movement),
+            Some(Body::Ingredient(ingredient)) => change.ingredient = Some(ingredient),
+            Some(Body::SaleRefund(refund)) => change.sale_refund = Some(refund),
             None => {}
         }
         change
@@ -360,7 +373,7 @@ impl SyncPullChange {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct SyncPullResult {
-    /// True when the device must delete all its local reference data before it applies `changes`. It is sent for a null cursor, a cursor older than the 30 days that deletions are kept, and a cursor that is unknown, malformed or from another enrolment, and after a restore of the server. Only the first page of a full download has it.
+    /// True when this page starts a full download, which replaces the reference data of the device. The device keeps selling with the data it holds, stores the pages beside it and replaces the old data in the local transaction of the page with `hasMore` false, and a new `reset` true starts over. After a new enrolment it deletes the old data first and sells only after that last page. It is sent for a null cursor, a cursor older than the 30 days that deletions are kept, and a cursor that is unknown, malformed or from another enrolment, and after a restore of the server. Only the first page of a full download has it. In the local transaction of that page the device also puts back into its outbox every stock record it still keeps, and every operation it still keeps that it made under its current `deviceId`, as `pushOperations` says.
     #[schema(examples(false))]
     reset: bool,
     #[schema(schema_with = changes)]
@@ -369,13 +382,13 @@ pub(in crate::api) struct SyncPullResult {
     #[schema(
         min_length = 1,
         max_length = 512,
-        examples("v6.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42")
+        examples("v8.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42")
     )]
     next_cursor: String,
     /// True when another page follows. Keep pulling until it is false.
     #[schema(examples(false))]
     has_more: bool,
-    /// The server clock when the answer was made.
+    /// The server clock when the answer was made. The till counts on from it for every time it sends, `soldAt` and the `occurredAt` of a stock record included.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     server_time: String,
     #[schema(schema_with = device_state)]
@@ -414,7 +427,7 @@ success_body!(
                 "modifier": null,
                 "cashRefund": null,
             }],
-            "nextCursor": "v6.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
+            "nextCursor": "v8.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
             "hasMore": false,
             "serverTime": "2026-12-20T09:00:00.000Z",
             "deviceState": device_state_example(),
@@ -453,7 +466,7 @@ response_type!(
     operation_id = "pullChanges",
     tag = crate::api::SYNC_TAG,
     summary = "Pull the reference data of the outlet of the device",
-    description = "Returns the outlet of the device, every role of the tenant, every active discount, category and modifier group of the tenant, the active options of the active modifier groups, the active items that the outlet sells, the active staff profiles that work in the outlet and the cash refunds paid out of the shifts of the device, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. A cash refund arrives only as `upsert`, once, to the device whose shift it was paid from, in `cashRefund`, and the full download holds the cash refunds of the open shifts of the device. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
+    description = "Returns the outlet of the device, every role of the tenant, every active discount, category and modifier group of the tenant, the active options of the active modifier groups, the active items that the outlet sells, the active staff profiles that work in the outlet, the cash refunds paid out of the shifts of the device and the refunds of the sales that the device made in the outlet, and for `cashier-desktop` the active ingredients, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. A cash refund arrives only as `upsert`, once, to the device whose shift it was paid from, in `cashRefund`, and the full download holds the cash refunds of the open shifts of the device. A refund of a sale that the device made arrives as `upsert` in `saleRefund`, whatever its tender, and the full download holds those of the sales of the last 14 days. A refund that the device itself pushed for its own sale is in no page of changes. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion` and what is sent: only `cashier-desktop` gets the entity `ingredient` and the `costAmount` and `recipeLines` of an item, and the header is taken as sent. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
     params(("x-lumio-app" = ClientApp, Header, description = "The app that calls: `cashier-android` or `cashier-desktop`.", example = "cashier-android")),
     request_body(
         content = SyncPullRequest,
@@ -499,8 +512,9 @@ pub(in crate::api) async fn pull_changes(
         .await
         .map_err(database_error)?;
     let device = touch(&tx, session.device_id, session.epoch).await?;
-    let cursor = cursor::parse(checked.cursor.as_deref(), session.epoch);
+    let cursor = cursor::parse(checked.cursor.as_deref(), app, session.epoch);
     let puller = Puller {
+        app,
         device_id: session.device_id,
         outlet_id: session.outlet_id,
         device_letter: device.device_letter.clone(),
@@ -565,7 +579,7 @@ async fn read(
     let version = current_version(tx).await?;
     match cursor {
         Cursor::Changes { after } if after <= version => {
-            let rows = change_rows(tx, puller.outlet_id, after, version, limit).await?;
+            let rows = change_rows(tx, puller, after, version, limit).await?;
             // After the change rows, as the head of this file says.
             if after >= purged_through(tx).await? {
                 return changes_page(tx, puller, epoch, version, rows, limit).await;
@@ -623,7 +637,7 @@ struct ChangeRow {
 // join them with `union all` and drop the older row of a record in Rust.
 async fn change_rows(
     tx: &TenantTx,
-    outlet_id: Uuid,
+    puller: &Puller,
     after: i64,
     up_to: i64,
     limit: usize,
@@ -631,6 +645,11 @@ async fn change_rows(
     // One row more than the page, to tell whether another follows. An integer, so it is formatted
     // into the statement and not bound.
     let fetch = limit + 1;
+    // Android knows no ingredient, and a change it never gets must not take a place on its page.
+    let known = match puller.app {
+        ClientApp::CashierDesktop => "",
+        ClientApp::CashierAndroid => "and entity <> 'ingredient'",
+    };
     let rows = tx
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -638,7 +657,7 @@ async fn change_rows(
                 "select entity, record_id, version from (
                      select distinct on (entity, record_id) entity, record_id, version
                      from sync_change
-                     where scope_outlet_id in ($1, $2) and version > $3 and version <= $4
+                     where scope_outlet_id in ($1, $2) and version > $3 and version <= $4 {known}
                      order by entity, record_id, version desc
                  ) latest
                  order by version
@@ -646,7 +665,7 @@ async fn change_rows(
             ),
             [
                 Uuid::nil().into(),
-                outlet_id.into(),
+                puller.outlet_id.into(),
                 after.into(),
                 up_to.into(),
             ],
@@ -696,21 +715,26 @@ async fn changes_page(
         (true, Some(last)) => last.version,
         _ => version,
     };
-    // A record the device may not see now is a delete, whatever the writer saw. A cash refund is
-    // the exception: it is stamped for every device of the outlet and only one of them owns its
-    // shift, so for the others it is not a record they held and nothing is sent.
+    // A record the device may not see now is a delete, whatever the writer saw. A cash refund and a
+    // refund of a sale are the exceptions: each is stamped for every device of the outlet and only
+    // one of them owns its shift or made its sale, so for the others it is not a record they held
+    // and nothing is sent.
     let changes = rows
         .iter()
         .filter_map(|row| {
             let body = bodies.remove(&(row.entity, row.id));
-            (body.is_some() || row.entity != SyncEntityType::CashRefund)
+            let is_refund = matches!(
+                row.entity,
+                SyncEntityType::CashRefund | SyncEntityType::SaleRefund
+            );
+            (body.is_some() || !is_refund)
                 .then(|| SyncPullChange::new(row.entity, row.id, row.version, body))
         })
         .collect();
     Ok(Page {
         reset: false,
         changes,
-        next_cursor: cursor::changes(epoch, next),
+        next_cursor: cursor::changes(puller.app, epoch, next),
         has_more,
     })
 }
@@ -741,8 +765,8 @@ async fn snapshot_page(
     let has_more = rows.len() > limit;
     rows.truncate(limit);
     let next_cursor = match (has_more, rows.last()) {
-        (true, Some((entity, id, _))) => cursor::snapshot(epoch, at, *entity, *id),
-        _ => cursor::changes(epoch, at),
+        (true, Some((entity, id, _))) => cursor::snapshot(puller.app, epoch, at, *entity, *id),
+        _ => cursor::changes(puller.app, epoch, at),
     };
     Ok(Page {
         reset: last.is_none(),

@@ -19,12 +19,12 @@ use sea_orm::{
     EntityTrait,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::common::{
-    EMAIL, SignedIn, billing,
+    BUSINESS, EMAIL, PLAN_MONTHLY_PER_OUTLET, SignedIn, billing,
     fixture::{Fixture, id, ok},
-    run, sign_up,
+    run, sign_up, until_waiting,
 };
 
 const STAFF: &str = "Rina Operator";
@@ -34,7 +34,44 @@ const OPERATOR_URL: &str = "LUMIO_OPERATOR_DATABASE_URL";
 const WINDOW: Duration = Duration::from_secs(14 * 86_400);
 // A trial that ends in 10 days, inside the 14 days before which the job issues the invoice.
 const TRIAL_IN_10_DAYS: &str = "trial_ends_at = date_trunc('second', now()) + interval '10 days'";
-const OPERATOR_FUNCTION: &str = "operator_mark_invoice_paid";
+// Every function that lumio_operator may execute, with the columns it returns.
+const OPERATOR_FUNCTIONS: [&str; 6] = [
+    "operator_invoice_total: bigint",
+    "operator_invoices: \
+     TABLE(id uuid, number text, status text, billing_interval text, \
+     period_start timestamp with time zone, period_end timestamp with time zone, \
+     issued_at timestamp with time zone, due_at timestamp with time zone, \
+     paid_at timestamp with time zone, payment_reference text, buyer_name text, \
+     tenant_name text, subscription_tenant_id uuid, \
+     subscription_trial_ends_at timestamp with time zone, \
+     subscription_current_period_start timestamp with time zone, \
+     subscription_current_period_end timestamp with time zone, subscription_billing_interval text, \
+     subscription_created_at timestamp with time zone, \
+     subscription_updated_at timestamp with time zone)",
+    "operator_mark_invoice_paid: \
+     TABLE(outcome text, tenant uuid, period_from text, period_to text)",
+    "operator_tenant_outlets: TABLE(id uuid, name text, is_active boolean)",
+    "operator_tenant_owners: TABLE(name text, email text)",
+    "operator_tenants: \
+     TABLE(name text, created_at timestamp with time zone, subscription_tenant_id uuid, \
+     subscription_trial_ends_at timestamp with time zone, \
+     subscription_current_period_start timestamp with time zone, \
+     subscription_current_period_end timestamp with time zone, subscription_billing_interval text, \
+     subscription_created_at timestamp with time zone, \
+     subscription_updated_at timestamp with time zone)",
+];
+// Every right of lumio_operator on a table, with the columns where it does not have the whole table.
+// It cannot change or delete an entry of the log, make a second Owner role or change an email.
+const OPERATOR_TABLE_RIGHTS: [&str; 6] = [
+    "platform_audit: insert(actor action staff_id details), select",
+    "platform_recovery_code: delete, insert, select",
+    "platform_role: delete, insert(id name permissions create_hash), select, \
+     update(name permissions)",
+    "platform_session: delete, insert, select, update(idle_expires_at)",
+    "platform_setup_link: delete, insert, select, update(token_hash totp_seed expires_at)",
+    "platform_staff: delete, insert(id email name role_id create_hash), select, \
+     update(name role_id password_hash totp_seed totp_last_step failed_sign_ins locked_until)",
+];
 
 // A time as the API writes it: in UTC, with milliseconds.
 fn time_sql(expression: &str) -> String {
@@ -46,9 +83,11 @@ fn wib_midnight_sql(date: &str) -> String {
     format!("(timestamp '{date}' - interval '7 hours') at time zone 'UTC'")
 }
 
-// `expression` plus one month, worked out in UTC as the job does.
+// `expression` plus one month, worked out in WIB as the job does.
 fn plus_month_sql(expression: &str) -> String {
-    format!("(({expression}) at time zone 'UTC' + interval '1 month') at time zone 'UTC'")
+    format!(
+        "(({expression}) at time zone 'Asia/Jakarta' + interval '1 month') at time zone 'Asia/Jakarta'"
+    )
 }
 
 fn request(number: &str, paid_on: &str) -> MarkInvoicePaid {
@@ -366,7 +405,7 @@ async fn paying_in_read_only_moves_the_period_to_the_payment_date() {
         let start = shop.time_text(&wib_midnight_sql(&paid_on)).await;
         let end = shop
             .time_text(&format!(
-                "(({}) at time zone 'UTC' + interval '{added}') at time zone 'UTC'",
+                "(({}) at time zone 'Asia/Jakarta' + interval '{added}') at time zone 'Asia/Jakarta'",
                 wib_midnight_sql(&paid_on)
             ))
             .await;
@@ -683,24 +722,32 @@ async fn a_payment_changes_nothing_of_another_tenant() {
 }
 
 #[tokio::test]
-async fn the_audit_row_names_the_staff_member_the_tenant_and_the_invoice() {
-    let (mut shop, number) = Shop::with_invoice(1).await;
-    let paid_on = shop.wib_date(0).await;
+async fn the_log_says_who_paid_what_and_no_tenant_can_read_it() {
+    let (mut shop, number) = Shop::with_invoice(2).await;
+    let paid_on = shop.wib_date(-1).await;
+
     shop.pay(&number, &paid_on).await.unwrap();
 
-    let rows: Vec<(String, String, String, String)> =
-        sqlx::query_as("select actor, action, tenant_id::text, invoice_number from platform_audit")
-            .fetch_all(&mut shop.f.superuser)
-            .await
-            .unwrap();
+    let entries: String = shop
+        .f
+        .scalar("select jsonb_agg(to_jsonb(a) - array['id', 'at'])::text from platform_audit a")
+        .await;
     assert_eq!(
-        rows,
-        [(
-            STAFF.to_owned(),
-            "invoice.mark_paid".to_owned(),
-            shop.f.tenant().await,
-            number
-        )]
+        serde_json::from_str::<Value>(&entries).unwrap(),
+        json!([{
+            "actor": STAFF,
+            // The command names a person and has no account of the console.
+            "staff_id": null,
+            "action": "invoice.mark_paid",
+            "tenant_id": shop.f.tenant().await,
+            "tenant_name": BUSINESS,
+            "invoice_number": number,
+            "details": {
+                "total": 2 * PLAN_MONTHLY_PER_OUTLET,
+                "paidOn": paid_on,
+                "reference": REFERENCE,
+            },
+        }])
     );
     assert!(
         shop.f
@@ -709,35 +756,44 @@ async fn the_audit_row_names_the_staff_member_the_tenant_and_the_invoice() {
             )
             .await
     );
-    for role in ["lumio_app", "lumio_operator"] {
-        let mut connection = shop.f.db.connect(role).await;
-        let error = sqlx::query("select * from platform_audit")
-            .fetch_all(&mut connection)
-            .await
-            .unwrap_err();
-        assert_eq!(sqlstate(&error).as_deref(), Some("42501"), "{role}");
-    }
+    let mut app = shop.f.db.connect("lumio_app").await;
+    let error = sqlx::query("select * from platform_audit")
+        .fetch_all(&mut app)
+        .await
+        .unwrap_err();
+    assert_eq!(sqlstate(&error).as_deref(), Some("42501"));
 }
 
 #[tokio::test]
-async fn the_operator_role_can_run_the_function_and_nothing_else() {
+async fn the_operator_role_reaches_its_functions_and_the_tables_of_lumio_staff_only() {
     let (mut shop, number) = Shop::with_invoice(1).await;
 
-    // Nothing in the public schema is open to it: no table or column, no sequence, no other
-    // function, and no temporary table.
-    let tables: Vec<String> = sqlx::query_scalar(
-        "select c.relname::text from pg_class c
+    // Nothing else in the public schema is open to it: no table or column of a tenant, no sequence,
+    // no other function, and no temporary table. The rights that every role has count as well.
+    let table_rights: Vec<String> = sqlx::query_scalar(
+        "select c.relname::text || ': ' || string_agg(x.what, ', ' order by x.what collate \"C\")
+         from pg_class c
+         cross join lateral (
+             select p.name as what
+             from unnest(array['select', 'insert', 'update', 'delete', 'truncate', 'references',
+                               'trigger', 'maintain']) as p (name)
+             where has_table_privilege('lumio_operator', c.oid, p.name)
+             union all
+             select p.name || '(' || string_agg(a.attname, ' ' order by a.attnum) || ')'
+             from unnest(array['select', 'insert', 'update', 'references']) as p (name)
+             join pg_attribute a on a.attrelid = c.oid and not a.attisdropped
+             where has_column_privilege('lumio_operator', c.oid, a.attnum, p.name)
+               and not has_table_privilege('lumio_operator', c.oid, p.name)
+             group by p.name
+         ) x
          where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f')
-           and (has_table_privilege('lumio_operator', c.oid,
-                    'select, insert, update, delete, truncate, references, trigger')
-                or has_any_column_privilege('lumio_operator', c.oid,
-                    'select, insert, update, references'))
-         order by 1",
+         group by c.relname
+         order by c.relname",
     )
     .fetch_all(&mut shop.f.superuser)
     .await
     .unwrap();
-    assert_eq!(tables, Vec::<String>::new());
+    assert_eq!(table_rights, OPERATOR_TABLE_RIGHTS);
     let sequences: Vec<String> = sqlx::query_scalar(
         "select c.relname::text from pg_class c
          where c.relnamespace = 'public'::regnamespace
@@ -752,7 +808,7 @@ async fn the_operator_role_can_run_the_function_and_nothing_else() {
     .unwrap();
     assert_eq!(sequences, Vec::<String>::new());
     let functions: Vec<String> = sqlx::query_scalar(
-        "select p.proname::text from pg_proc p
+        "select p.proname::text || ': ' || pg_get_function_result(p.oid) from pg_proc p
          where p.pronamespace = 'public'::regnamespace
            and has_function_privilege('lumio_operator', p.oid, 'execute')
          order by 1",
@@ -760,7 +816,7 @@ async fn the_operator_role_can_run_the_function_and_nothing_else() {
     .fetch_all(&mut shop.f.superuser)
     .await
     .unwrap();
-    assert_eq!(functions, [OPERATOR_FUNCTION]);
+    assert_eq!(functions, OPERATOR_FUNCTIONS);
     assert!(
         !shop
             .f
@@ -845,7 +901,16 @@ fn the_command_refuses_a_wrong_call_with_the_usage() {
         "--staff",
         "Rina",
     ];
-    let wrong: [Vec<&str>; 10] = [
+    const OWNER_LINK: [&str; 7] = [
+        "owner-link",
+        "--email",
+        "budi@lumio.test",
+        "--name",
+        "Budi",
+        "--staff",
+        "Rina",
+    ];
+    let wrong: [Vec<&str>; 12] = [
         vec![],
         vec!["pay-invoice"],
         VALID[..1].to_vec(),
@@ -859,6 +924,9 @@ fn the_command_refuses_a_wrong_call_with_the_usage() {
         [&VALID[..], &["--when", "now"]].concat(),
         [&VALID[..], &["extra"]].concat(),
         vec!["--invoice", "INV-1", "mark-invoice-paid"],
+        // No --staff, and a flag of the other command.
+        OWNER_LINK[..5].to_vec(),
+        [&OWNER_LINK[..], &["--invoice", "INV-1"]].concat(),
     ];
     for arguments in wrong {
         let output = admin(None, &arguments);
@@ -969,7 +1037,7 @@ async fn a_date_that_does_not_exist_is_refused_by_the_database() {
     }
     // A leap day that exists is a day, though it is after today.
     assert!(matches!(
-        shop.pay(&number, "2028-02-29").await,
+        shop.pay(&number, "2096-02-29").await,
         Err(MarkPaidError::PaidOnInFuture)
     ));
     assert_eq!(shop.f.count("platform_audit").await, 0);
@@ -1071,7 +1139,10 @@ async fn an_amendment_that_commits_while_the_payment_waits_is_paid_as_amended() 
         .f
         .scalar(&format!(
             "select {} from invoice",
-            time_sql("((period_start at time zone 'UTC') + interval '1 year') at time zone 'UTC'")
+            time_sql(
+                "((period_start at time zone 'Asia/Jakarta') + interval '1 year')
+                     at time zone 'Asia/Jakarta'"
+            )
         ))
         .await;
     // The lock the job and the change of the interval take first.
@@ -1079,30 +1150,22 @@ async fn an_amendment_that_commits_while_the_payment_waits_is_paid_as_amended() 
     let url = shop.f.db.url("lumio_operator");
     let request = request(&number, &paid_on);
     let payment = tokio::spawn(async move { mark_invoice_paid(&url, &request).await });
-    // The statement timeout of the command is 5 s, so the wait for the lock is polled up to that.
-    let mut waiting = false;
-    for _ in 0..100 {
-        waiting = shop
-            .f
-            .scalar(
-                "select exists (select from pg_stat_activity
-                 where application_name = 'lumio-admin' and wait_event_type = 'Lock'
-                 and datname = current_database())",
-            )
-            .await;
-        if waiting || payment.is_finished() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(waiting, "the payment did not wait for the lock");
+    until_waiting(&mut shop.f.superuser, 1).await;
+    let waiting: String = shop
+        .f
+        .scalar(
+            "select application_name from pg_stat_activity
+             where wait_event_type = 'Lock' and datname = current_database()",
+        )
+        .await;
+    assert_eq!(waiting, "lumio-admin");
 
     // What `amend` writes when the interval changes, committed under the payment's nose.
     run(
         &mut held,
         "update invoice set billing_interval = 'yearly',
-                 period_end = (((period_start at time zone 'UTC') + interval '1 year')
-                     at time zone 'UTC');
+                 period_end = (((period_start at time zone 'Asia/Jakarta') + interval '1 year')
+                     at time zone 'Asia/Jakarta');
              update subscription set billing_interval = 'yearly';
              commit",
     )

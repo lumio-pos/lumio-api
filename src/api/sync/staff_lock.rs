@@ -33,8 +33,8 @@ pub(super) const PAYLOAD_FIELD: &str = "staffLockReport";
 
 /// What the device reports about the lock.
 ///
-/// - `timed_lock`: the timed lock began. The server keeps the report and changes nothing.
-/// - `hard_lock`: the hard lock began. A manager must release it online.
+/// - `timed_lock`: the timed lock began, at 5 wrong PINs in a row. The server keeps the report and changes nothing.
+/// - `hard_lock`: the hard lock began, at 10 wrong PINs in a row. A manager must release it online.
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("hard_lock"))]
@@ -64,9 +64,9 @@ pub(in crate::api) struct StaffLockReportPayload {
     #[schema(inline)]
     event: StaffLockEvent,
     /// Wrong PINs counted on this device.
-    #[schema(format = Int32, minimum = 1, maximum = 10, examples(5))]
+    #[schema(format = Int32, minimum = 1, maximum = 10, examples(10))]
     failed_attempts: i64,
-    /// The device clock when the lock began, in UTC.
+    /// The device clock when the lock began, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     occurred_at: String,
 }

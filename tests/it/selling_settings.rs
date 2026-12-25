@@ -4,14 +4,19 @@
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+use lumio_api::db::Database;
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 
 use crate::common::{
     self, EMAIL, Reply, assert_error, denied,
     device::{KEY_A, KEY_B, Till},
-    fixture::{Fixture, archive_path, column, commit_later, created, id, ok},
+    fixture::{
+        Fixture, ITEMS, archive_path, column, commit_later, created, id, item, item_path, ok,
+        replace_of,
+    },
     out_of_scope, sign_up,
-    sync::{first_cursor, outlet_body, outlet_changes},
+    sync::{cash_id, first_cursor, outlet_body, outlet_changes},
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -45,7 +50,7 @@ async fn sign_up_makes_the_cash_tender_and_the_bill_settings() {
     let tenders: String = f
         .scalar("select string_agg(kind || '/' || name || '/' || is_active::text, ',') from tender")
         .await;
-    assert_eq!(tenders, "cash/Cash/true");
+    assert_eq!(tenders, "cash/Tunai/true");
     let hash_is_null: bool = f.scalar("select create_hash is null from tender").await;
     assert!(hash_is_null);
     let settings: String = f
@@ -525,11 +530,6 @@ async fn add_tender(f: &Fixture, who: &common::SignedIn, number: u32, kind: &str
     created(&f.post(TENDERS, who, &body).await);
 }
 
-async fn cash_id(f: &mut Fixture) -> String {
-    f.scalar("select id::text from tender where kind = 'cash'")
-        .await
-}
-
 // The tender ids of the outlet in cashier order, as the list of the outlet gives them.
 async fn selected(f: &Fixture, who: &common::SignedIn, outlet: u32) -> Vec<String> {
     let reply = f.get(&outlet_tenders(outlet), who).await;
@@ -610,7 +610,7 @@ async fn a_tender_is_made_after_the_others_and_at_no_outlet() {
     assert_eq!(f.count("outlet_tender").await, 1);
     assert_eq!(
         tender_names(&f, &owner, "").await,
-        ["Cash", "BCA EDC", "Mandiri", "QRIS Toko"]
+        ["Tunai", "BCA EDC", "Mandiri", "QRIS Toko"]
     );
     assert_eq!(selected(&f, &owner, 1).await.len(), 1);
 }
@@ -632,7 +632,7 @@ async fn createtender_refuses_cash_a_name_in_use_and_what_the_schema_does_not_al
         assert_error(&reply, StatusCode::BAD_REQUEST, "E-140002", "kind");
     }
     // A name is compared ignoring letter case, also against the cash tender.
-    for name in ["bca edc", "BCA EDC", "cash", "CASH"] {
+    for name in ["bca edc", "BCA EDC", "tunai", "TUNAI"] {
         let body = json!({"id": id(110), "kind": "edc_qris", "name": name});
         let reply = f.post(TENDERS, &owner, &body).await;
         assert_error(&reply, StatusCode::CONFLICT, "E-140001", "name");
@@ -734,6 +734,31 @@ async fn a_repeat_of_createtender_answers_the_stored_tender_and_a_clash_of_ids_i
         "E-140001",
         "name",
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn identical_creates_sent_at_once_all_answer_with_the_one_stored_tender() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    // The race is inside one INSERT, so no lock held from outside can place it. It shows only
+    // when many twins arrive together, and then in some rounds, not in every one.
+    f.app = common::app(Database::new(f.db.app_pool(20)));
+    for round in 0..20 {
+        let body =
+            json!({"id": id(200 + round), "kind": "edc_card", "name": format!("EDC {round}")});
+        let mut twins = JoinSet::new();
+        for _ in 0..20 {
+            let app = f.app.clone();
+            let request =
+                common::post_json_with(TENDERS, Some(&owner.cookie), Some(&owner.csrf), &body);
+            twins.spawn(async move { common::send(&app, request).await.status });
+        }
+        let mut statuses = twins.join_all().await;
+        statuses.sort();
+        let mut expected = vec![StatusCode::OK; 19];
+        expected.push(StatusCode::CREATED);
+        assert_eq!(statuses, expected, "round {round}");
+    }
 }
 
 #[tokio::test]
@@ -852,7 +877,7 @@ async fn a_tender_is_renamed_moved_and_turned_off_and_a_change_that_changes_noth
     assert_eq!(f.audit_entries("tender.update").await, 2);
 
     // The name is unique ignoring letter case, in the tenant only.
-    for name in ["qris", "Cash", "QRIS"] {
+    for name in ["qris", "Tunai", "QRIS"] {
         let reply = f
             .patch(&tender_path(101), &owner, &json!({"name": name}))
             .await;
@@ -901,12 +926,12 @@ async fn the_cash_tender_can_be_renamed_and_moved_and_never_turned_off() {
     let path = format!("{TENDERS}/{cash}");
 
     let renamed = ok(&f
-        .patch(&path, &owner, &json!({"name": "Tunai", "sortOrder": 3}))
+        .patch(&path, &owner, &json!({"name": "Laci", "sortOrder": 3}))
         .await)
     .clone();
     assert_eq!(
         (&renamed["name"], &renamed["kind"], &renamed["sortOrder"]),
-        (&json!("Tunai"), &json!("cash"), &json!(3))
+        (&json!("Laci"), &json!("cash"), &json!(3))
     );
     // Turning it on is no change, and turning it off is refused whatever else the body holds.
     assert_eq!(
@@ -923,7 +948,7 @@ async fn the_cash_tender_can_be_renamed_and_moved_and_never_turned_off() {
     let cash_row: String = f
         .scalar("select name || '/' || is_active::text from tender where kind = 'cash'")
         .await;
-    assert_eq!(cash_row, "Tunai/true");
+    assert_eq!(cash_row, "Laci/true");
     assert_eq!(selected(&f, &owner, 1).await, [cash]);
 }
 
@@ -954,24 +979,27 @@ async fn the_list_of_tenders_is_sorted_filtered_and_paged() {
 
     assert_eq!(
         tender_names(&f, &owner, "?sort=name").await,
-        ["BCA EDC", "Cash", "Mandiri", "QRIS Toko"]
+        ["BCA EDC", "Mandiri", "QRIS Toko", "Tunai"]
     );
     assert_eq!(
         tender_names(&f, &owner, "?sort=-name").await,
-        ["QRIS Toko", "Mandiri", "Cash", "BCA EDC"]
+        ["Tunai", "QRIS Toko", "Mandiri", "BCA EDC"]
     );
     assert_eq!(
         tender_names(&f, &owner, "?sort=-sortOrder").await[..2],
         ["QRIS Toko", "BCA EDC"]
     );
-    assert_eq!(tender_names(&f, &owner, "?sort=createdAt").await[0], "Cash");
+    assert_eq!(
+        tender_names(&f, &owner, "?sort=createdAt").await[0],
+        "Tunai"
+    );
     assert_eq!(
         tender_names(&f, &owner, "?isActive=false").await,
         ["Mandiri"]
     );
     assert_eq!(
         tender_names(&f, &owner, "?isActive=true&sort=name").await,
-        ["BCA EDC", "Cash", "QRIS Toko"]
+        ["BCA EDC", "QRIS Toko", "Tunai"]
     );
     assert_eq!(
         tender_names(&f, &owner, "?kind=edc_card").await,
@@ -987,7 +1015,7 @@ async fn the_list_of_tenders_is_sorted_filtered_and_paged() {
     let page = f
         .get(&format!("{TENDERS}?sort=name&page=2&pageSize=2"), &owner)
         .await;
-    assert_eq!(column(ok(&page), "name"), ["Mandiri", "QRIS Toko"]);
+    assert_eq!(column(ok(&page), "name"), ["QRIS Toko", "Tunai"]);
     assert_eq!(page.body["meta"]["page"], 2);
     assert_eq!(page.body["meta"]["pageSize"], 2);
     assert_eq!(page.body["meta"]["total"], 4);
@@ -1024,7 +1052,7 @@ async fn an_outlet_accepts_the_tenders_of_its_list_in_the_order_given() {
 
     let wanted = json!({"tenderIds": [id(102), cash, id(101)]});
     let reply = f.put(&outlet_tenders(1), &owner, &wanted).await;
-    assert_eq!(column(ok(&reply), "name"), ["Mandiri", "Cash", "BCA EDC"]);
+    assert_eq!(column(ok(&reply), "name"), ["Mandiri", "Tunai", "BCA EDC"]);
     assert_eq!(reply.body["meta"], json!({}));
     assert_eq!(
         f.audit_values("outlet_tenders.replace").await,
@@ -1039,7 +1067,7 @@ async fn an_outlet_accepts_the_tenders_of_its_list_in_the_order_given() {
     assert_eq!(entity, format!("outlet_tenders/{}", id(1)));
 
     let list = f.get(&outlet_tenders(1), &owner).await;
-    assert_eq!(column(ok(&list), "name"), ["Mandiri", "Cash", "BCA EDC"]);
+    assert_eq!(column(ok(&list), "name"), ["Mandiri", "Tunai", "BCA EDC"]);
     assert_eq!(list.body["meta"]["total"], 3);
     let page = f
         .get(&format!("{}?page=2&pageSize=2", outlet_tenders(1)), &owner)
@@ -1278,7 +1306,7 @@ async fn the_tills_hear_of_the_tenders_of_their_outlet_only() {
         changes[0]["outlet"]["tenders"],
         json!([
             {"id": id(101), "kind": "edc_card", "name": "BCA EDC"},
-            {"id": cash, "kind": "cash", "name": "Cash"},
+            {"id": cash, "kind": "cash", "name": "Tunai"},
             {"id": id(102), "kind": "bank_transfer", "name": "Mandiri"},
         ])
     );
@@ -1310,16 +1338,12 @@ async fn the_tills_hear_of_the_tenders_of_their_outlet_only() {
     assert_eq!(changes[0]["outlet"]["tenders"][2]["name"], "Mandiri VA");
     assert!(outlet_changes(f, &s.second, &two).await.0.is_empty());
     ok(&f
-        .patch(
-            &format!("{TENDERS}/{cash}"),
-            owner,
-            &json!({"name": "Tunai"}),
-        )
+        .patch(&format!("{TENDERS}/{cash}"), owner, &json!({"name": "Kas"}))
         .await);
     let (changes, one) = outlet_changes(f, &s.first, &one).await;
-    assert_eq!(changes[0]["outlet"]["tenders"][1]["name"], "Tunai");
+    assert_eq!(changes[0]["outlet"]["tenders"][1]["name"], "Kas");
     let (changes, two) = outlet_changes(f, &s.second, &two).await;
-    assert_eq!(changes[0]["outlet"]["tenders"][0]["name"], "Tunai");
+    assert_eq!(changes[0]["outlet"]["tenders"][0]["name"], "Kas");
 
     // A tender that is turned off leaves the tills of the outlets that held it.
     ok(&f
@@ -1332,7 +1356,7 @@ async fn the_tills_hear_of_the_tenders_of_their_outlet_only() {
         .iter()
         .map(|tender| tender["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["Tunai", "Mandiri VA"]);
+    assert_eq!(names, ["Kas", "Mandiri VA"]);
     let (changes, _) = outlet_changes(f, &s.second, &two).await;
     assert_eq!(changes[0]["outlet"]["tenders"].as_array().unwrap().len(), 1);
 }
@@ -1477,6 +1501,8 @@ async fn a_discount_is_made_read_and_listed_and_each_tenant_sees_its_own() {
         json!({
             "id": id(101), "name": "Member 10 percent", "kind": "percent", "percent": "10",
             "amount": null, "scope": "order", "requiresBeneficiary": false, "isActive": true,
+            "startsOn": null, "endsOn": null,
+            "buyQuantity": null, "getQuantity": null, "itemIds": null,
             "createdAt": made["createdAt"], "updatedAt": made["updatedAt"],
         })
     );
@@ -1565,6 +1591,242 @@ async fn a_discount_is_made_read_and_listed_and_each_tenant_sees_its_own() {
     assert_ne!(theirs["createdAt"], Value::Null);
     assert_eq!(discount_names(&f, &other, "").await, ["Member 10 percent"]);
     assert_eq!(discount_names(&f, &owner, "").await.len(), 6);
+}
+
+#[tokio::test]
+async fn a_discount_has_a_first_and_a_last_day_that_the_tills_pull() {
+    let mut s = shop().await;
+    let (f, owner) = (&s.f, &s.owner);
+    let cursor = first_cursor(f, &s.first).await;
+    let days = |discount: &Value| (discount["startsOn"].clone(), discount["endsOn"].clone());
+    let body = |starts_on: &str, ends_on: &str| {
+        json!({
+            "id": id(101), "name": "Year end", "kind": "percent", "percent": "10",
+            "scope": "order", "startsOn": starts_on, "endsOn": ends_on,
+        })
+    };
+
+    for (starts_on, ends_on, field) in [
+        ("2026-12-24", "2026-12-23", "endsOn"),
+        ("2026-12-24", "2026-12-32", "endsOn"),
+        ("24-12-2026", "2026-12-31", "startsOn"),
+    ] {
+        assert_error(
+            &f.post(DISCOUNTS, owner, &body(starts_on, ends_on)).await,
+            StatusCode::BAD_REQUEST,
+            "E-100005",
+            field,
+        );
+    }
+
+    // One day is a period, and both days are part of what a repeat has to match.
+    let one_day = body("2026-12-24", "2026-12-24");
+    let made = created(&f.post(DISCOUNTS, owner, &one_day).await).clone();
+    assert_eq!(days(&made), (json!("2026-12-24"), json!("2026-12-24")));
+    assert_eq!(ok(&f.post(DISCOUNTS, owner, &one_day).await), &made);
+    assert_error(
+        &f.post(DISCOUNTS, owner, &body("2026-12-24", "2026-12-25"))
+            .await,
+        StatusCode::CONFLICT,
+        "E-100009",
+        "_root",
+    );
+    let (changes, _) = outlet_changes(f, &s.first, &cursor).await;
+    assert_eq!(changes[0]["discount"], made);
+
+    // A change is checked against the day that stays, and leaves the day it does not name.
+    for (change, field) in [
+        (json!({"startsOn": "2026-12-25"}), "endsOn"),
+        (json!({"startsOn": "tomorrow"}), "startsOn"),
+    ] {
+        assert_error(
+            &f.patch(&discount_path(101), owner, &change).await,
+            StatusCode::BAD_REQUEST,
+            "E-100005",
+            field,
+        );
+    }
+    for (change, expected) in [
+        (
+            json!({"endsOn": "2027-01-03"}),
+            (json!("2026-12-24"), json!("2027-01-03")),
+        ),
+        (json!({"endsOn": null}), (json!("2026-12-24"), Value::Null)),
+        (
+            json!({"name": "New year"}),
+            (json!("2026-12-24"), Value::Null),
+        ),
+        (json!({"startsOn": null}), (Value::Null, Value::Null)),
+    ] {
+        let reply = f.patch(&discount_path(101), owner, &change).await;
+        assert_eq!(days(ok(&reply)), expected, "{change}");
+    }
+    assert_eq!(
+        s.f.audit_values("discount.update").await,
+        (
+            Some(json!({"startsOn": "2026-12-24"})),
+            Some(json!({"startsOn": null}))
+        )
+    );
+}
+
+// Buy 2 get 1 on the items 201 and 202, with the id 101.
+fn buy_two_get_one() -> Value {
+    json!({
+        "id": id(101), "name": "Buy 2 get 1", "kind": "buy_get", "scope": "line",
+        "buyQuantity": 2, "getQuantity": 1, "itemIds": [id(202), id(201)],
+    })
+}
+
+#[tokio::test]
+async fn a_buy_get_offer_is_made_changed_and_pulled_with_its_items() {
+    let mut s = shop().await;
+    let (f, owner) = (&s.f, &s.owner);
+    for (number, name) in [(201, "Tea"), (202, "Milk"), (203, "Bread")] {
+        created(&f.post(ITEMS, owner, &item(number, name)).await);
+    }
+    let cursor = first_cursor(f, &s.first).await;
+    add_discount(f, owner, 102, "Member").await;
+
+    let made = created(&f.post(DISCOUNTS, owner, &buy_two_get_one()).await).clone();
+    let offer = |discount: &Value| {
+        json!([
+            discount["buyQuantity"],
+            discount["getQuantity"],
+            discount["itemIds"]
+        ])
+    };
+    assert_eq!(offer(&made), json!([2, 1, [id(201), id(202)]]));
+    assert_eq!(
+        (&made["percent"], &made["amount"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(
+        discount_names(f, owner, "?kind=buy_get").await,
+        ["Buy 2 get 1"]
+    );
+
+    // The order of the items says nothing, so another order is the same offer.
+    let reordered = with(buy_two_get_one(), json!({"itemIds": [id(201), id(202)]}));
+    assert_eq!(ok(&f.post(DISCOUNTS, owner, &reordered).await), &made);
+    for other in [
+        json!({"itemIds": [id(201)]}),
+        json!({"buyQuantity": 3}),
+        json!({"getQuantity": 2}),
+    ] {
+        assert_error(
+            &f.post(DISCOUNTS, owner, &with(buy_two_get_one(), other))
+                .await,
+            StatusCode::CONFLICT,
+            "E-100009",
+            "_root",
+        );
+    }
+
+    // A change names what it changes, and the till gets the whole offer.
+    ok(&f
+        .patch(&discount_path(101), owner, &json!({"buyQuantity": 3}))
+        .await);
+    let changed = ok(&f
+        .patch(
+            &discount_path(101),
+            owner,
+            &json!({"itemIds": [id(203), id(201)]}),
+        )
+        .await)
+    .clone();
+    assert_eq!(offer(&changed), json!([3, 1, [id(201), id(203)]]));
+    let (changes, _) = outlet_changes(f, &s.first, &cursor).await;
+    let pulled = changes
+        .iter()
+        .find(|change| change["id"] == id(101))
+        .unwrap();
+    assert_eq!(pulled["discount"], changed);
+    assert_eq!(
+        s.f.audit_values("discount.update").await,
+        (
+            Some(json!({"itemIds": [id(201), id(202)]})),
+            Some(json!({"itemIds": [id(201), id(203)]}))
+        )
+    );
+
+    // A repeat of the create is answered although an item it names has a typed price now.
+    let (f, owner) = (&s.f, &s.owner);
+    let typed = with(
+        replace_of(&item(202, "Milk")),
+        json!({"saleKind": "open_price"}),
+    );
+    ok(&f.put(&item_path(202), owner, &typed).await);
+    assert_eq!(
+        ok(&f.post(DISCOUNTS, owner, &buy_two_get_one()).await),
+        &changed
+    );
+}
+
+#[tokio::test]
+async fn a_buy_get_offer_is_refused_with_a_value_or_an_item_that_does_not_fit() {
+    let s = shop().await;
+    let (f, owner) = (&s.f, &s.owner);
+    created(&f.post(ITEMS, owner, &item(201, "Tea")).await);
+    created(&f.post(ITEMS, owner, &item(202, "Milk")).await);
+    let typed = with(item(203, "Repair"), json!({"saleKind": "open_price"}));
+    created(&f.post(ITEMS, owner, &typed).await);
+    let flour = with(
+        item(204, "Flour"),
+        json!({"isIngredient": true, "isStocked": true, "price": null}),
+    );
+    created(&f.post(ITEMS, owner, &flour).await);
+
+    for (change, code, field) in [
+        (json!({"percent": "10"}), "E-140008", "percent"),
+        (json!({"amount": 5000}), "E-140008", "amount"),
+        (json!({"buyQuantity": null}), "E-140008", "buyQuantity"),
+        (json!({"itemIds": null}), "E-140008", "itemIds"),
+        (json!({"scope": "order"}), "E-140008", "scope"),
+        (
+            json!({"requiresBeneficiary": true}),
+            "E-140008",
+            "requiresBeneficiary",
+        ),
+        (json!({"getQuantity": 0}), "E-100005", "getQuantity"),
+        (json!({"buyQuantity": 100}), "E-100005", "buyQuantity"),
+        (json!({"itemIds": []}), "E-100005", "itemIds"),
+        (
+            json!({"itemIds": [id(201), id(201)]}),
+            "E-100005",
+            "itemIds",
+        ),
+        (
+            json!({"itemIds": [id(201), id(299)]}),
+            "E-210007",
+            "itemIds.1",
+        ),
+        (json!({"itemIds": [id(203)]}), "E-210007", "itemIds.0"),
+        (json!({"itemIds": [id(204)]}), "E-210007", "itemIds.0"),
+    ] {
+        let body = with(buy_two_get_one(), change);
+        let reply = f.post(DISCOUNTS, owner, &body).await;
+        assert_error(&reply, StatusCode::BAD_REQUEST, code, field);
+    }
+
+    // A change keeps the rules, and a discount of another kind takes no value of an offer.
+    created(&f.post(DISCOUNTS, owner, &buy_two_get_one()).await);
+    add_discount(f, owner, 102, "Member").await;
+    for (number, change, code, field) in [
+        (101, json!({"scope": "order"}), "E-140008", "scope"),
+        (
+            101,
+            json!({"requiresBeneficiary": true}),
+            "E-140008",
+            "requiresBeneficiary",
+        ),
+        (101, json!({"amount": 5000}), "E-140008", "amount"),
+        (101, json!({"itemIds": [id(299)]}), "E-210007", "itemIds.0"),
+        (102, json!({"buyQuantity": 2}), "E-140008", "buyQuantity"),
+    ] {
+        let reply = f.patch(&discount_path(number), owner, &change).await;
+        assert_error(&reply, StatusCode::BAD_REQUEST, code, field);
+    }
 }
 
 #[tokio::test]

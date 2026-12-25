@@ -5,7 +5,11 @@ pub mod blob;
 pub mod device;
 pub mod fcm;
 pub mod fixture;
+pub mod platform;
+pub mod stock;
 pub mod sync;
+pub mod till;
+pub mod turnstile;
 
 use std::{
     cell::RefCell,
@@ -16,7 +20,7 @@ use std::{
         Arc, Mutex, Once,
         atomic::{AtomicU32, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -27,8 +31,8 @@ use axum::{
     middleware,
 };
 use lumio_api::{
-    BankAccount, BillingConfig, JobOutcome, JobReport, MailFrom, MailTransport, MinVersions,
-    PhotoStorage, PinIterations, PlanPrices, ResendApiKey, WebOrigin,
+    AppParts, BankAccount, BillingConfig, JobOutcome, JobReport, MailFrom, MailTransport,
+    MinVersions, PhotoStorage, PinIterations, PlanPrices, ResendApiKey, WebOrigin,
     db::{self, Database, DatabaseUrl},
 };
 use serde_json::{Value, json};
@@ -135,67 +139,59 @@ pub fn http_client() -> reqwest::Client {
     reqwest::Client::new()
 }
 
-fn app_with_pin_iterations(
-    database: Database,
-    transport: MailTransport,
-    pin_iterations: u32,
-    min_versions: MinVersions,
-    photos: Option<PhotoStorage>,
-) -> Router {
-    lumio_api::app(
+// What a test does not name itself: the log transport, no photo storage, and a console whose
+// database refuses every connection.
+pub fn app_parts(database: Database) -> AppParts {
+    let operator = "postgres://lumio_operator@127.0.0.1:1/lumio"
+        .parse()
+        .unwrap();
+    AppParts {
         database,
-        WebOrigin::parse(WEB_ORIGIN).unwrap(),
-        transport,
-        PinIterations::new(pin_iterations).unwrap(),
-        min_versions,
-        photos,
-        billing(),
-    )
-    .layer(middleware::map_request(assign_peer))
+        web_origin: WebOrigin::parse(WEB_ORIGIN).unwrap(),
+        mail: MailTransport::log(),
+        turnstile: None,
+        pin_iterations: PinIterations::new(PIN_ITERATIONS).unwrap(),
+        min_versions: MinVersions::default(),
+        photos: None,
+        billing: billing(),
+        console: Some(platform::console(platform::operator_database(&operator))),
+    }
 }
 
-pub fn app_with_transport(database: Database, transport: MailTransport) -> Router {
-    app_with_pin_iterations(
-        database,
-        transport,
-        PIN_ITERATIONS,
-        MinVersions::default(),
-        None,
-    )
+pub fn app_of(parts: AppParts) -> Router {
+    lumio_api::app(parts).layer(middleware::map_request(assign_peer))
+}
+
+pub fn app_with_transport(database: Database, mail: MailTransport) -> Router {
+    app_of(AppParts {
+        mail,
+        ..app_parts(database)
+    })
 }
 
 // For a test of the item photos: the app stores them in `photos`, which a test points at a
 // stand-in of the blob container.
 pub fn app_with_photos(database: Database, photos: PhotoStorage) -> Router {
-    app_with_pin_iterations(
-        database,
-        MailTransport::log(),
-        PIN_ITERATIONS,
-        MinVersions::default(),
-        Some(photos),
-    )
+    app_of(AppParts {
+        photos: Some(photos),
+        ..app_parts(database)
+    })
 }
 
 // For a test that needs a PIN set to take long: `pin_iterations` is the PBKDF2 count.
 pub fn app_with_slow_pins(database: Database, pin_iterations: u32) -> Router {
-    app_with_pin_iterations(
-        database,
-        MailTransport::log(),
-        pin_iterations,
-        MinVersions::default(),
-        None,
-    )
+    app_of(AppParts {
+        pin_iterations: PinIterations::new(pin_iterations).unwrap(),
+        ..app_parts(database)
+    })
 }
 
 // For a test of `updateRequired`.
 pub fn app_with_min_versions(database: Database, min_versions: MinVersions) -> Router {
-    app_with_pin_iterations(
-        database,
-        MailTransport::log(),
-        PIN_ITERATIONS,
+    app_of(AppParts {
         min_versions,
-        None,
-    )
+        ..app_parts(database)
+    })
 }
 
 // The log transport: for tests that do not read the emails.
@@ -221,6 +217,10 @@ async fn resend_endpoint(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> StatusCode {
+    // As Resend does (https://resend.com/docs/api-reference/introduction).
+    if !headers.contains_key(header::USER_AGENT) {
+        return StatusCode::FORBIDDEN;
+    }
     let authorization = headers[header::AUTHORIZATION].to_str().unwrap().to_owned();
     stand_in
         .received
@@ -263,11 +263,17 @@ pub fn resend_to(endpoint: &str) -> MailTransport {
 // For tests that read the emails: the app sends through the real Resend transport to a stand-in on
 // loopback, and every email it sends arrives in the inbox, as the text Resend would get.
 pub async fn app_with_inbox(database: Database) -> (Router, Inbox) {
+    app_with_inbox_of(app_parts(database)).await
+}
+
+// As `app_with_inbox`, for a test that sets other parts of the app too.
+pub async fn app_with_inbox_of(parts: AppParts) -> (Router, Inbox) {
     let (endpoint, requests) = stand_in(StatusCode::OK, Duration::ZERO).await;
-    (
-        app_with_transport(database, resend_to(&endpoint)),
-        Inbox(requests),
-    )
+    let app = app_of(AppParts {
+        mail: resend_to(&endpoint),
+        ..parts
+    });
+    (app, Inbox(requests))
 }
 
 // Mail is sent in a task after the answer, so a mail may arrive a moment later and a missing one
@@ -292,6 +298,7 @@ pub fn link_in(text: &str) -> String {
 }
 
 pub struct Mail {
+    pub to: String,
     pub subject: String,
     pub text: String,
 }
@@ -305,6 +312,7 @@ impl Inbox {
             .expect("no email arrived")
             .unwrap();
         Mail {
+            to: received.body["to"][0].as_str().unwrap().to_owned(),
             subject: received.body["subject"].as_str().unwrap().to_owned(),
             text: received.body["text"].as_str().unwrap().to_owned(),
         }
@@ -594,6 +602,21 @@ pub async fn run(superuser: &mut PgConnection, sql: &str) {
         .unwrap();
 }
 
+// Returns once `count` statements on this database wait for a lock. The API ends a statement after
+// 5 seconds, so it gives up before that.
+pub async fn until_waiting(superuser: &mut PgConnection, count: i64) {
+    let waiting = "select count(*) from pg_stat_activity
+         where wait_event_type = 'Lock' and datname = current_database()";
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while scalar::<i64>(superuser, waiting).await < count {
+        assert!(
+            Instant::now() < deadline,
+            "{count} statements do not wait for a lock"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 // One PostgreSQL server for the whole run of the `it` binary, started by the first test that needs
 // it. Each test copies the migrated template into a database of its own, so it sees a fresh schema
 // and no other test's rows, and drops it when it ends.
@@ -777,6 +800,20 @@ impl Drop for TestDb {
 
 impl TestDb {
     pub async fn start() -> Self {
+        Self::create(&format!(" template {TEMPLATE}")).await
+    }
+
+    // A database that stops at the migration `version`, for a test of what a later one does to
+    // the rows that exist.
+    pub async fn migrated_to(version: i64) -> Self {
+        let test_db = Self::create("").await;
+        let mut owner = test_db.connect("lumio_owner").await;
+        sqlx::migrate!().run_to(version, &mut owner).await.unwrap();
+        owner.close().await.unwrap();
+        test_db
+    }
+
+    async fn create(options: &str) -> Self {
         let server = SERVER.get_or_init(Server::start).await;
         let name = format!(
             "lumio_test_{}",
@@ -785,7 +822,7 @@ impl TestDb {
         let mut maintenance = server.connect("postgres", "postgres").await;
         run(
             &mut maintenance,
-            &format!("create database {name} template {TEMPLATE}"),
+            &format!("create database {name}{options}"),
         )
         .await;
         maintenance.close().await.unwrap();

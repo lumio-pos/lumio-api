@@ -7,14 +7,15 @@ use serde_json::{Value, json};
 use crate::common::{
     self, EMAIL, Reply, assert_error, bad_body, denied,
     fixture::{
-        Fixture, GROUPS, ITEMS, column, created, group_path, id, ingredient, item, item_path, ok,
-        option, recipes_path, replace_of,
+        Fixture, GROUPS, ITEMS, column, commit_once_waiting, created, group_path, id, ingredient,
+        item, item_path, ok, option, recipes_path, replace_of,
     },
-    out_of_scope,
+    id_conflict, out_of_scope, sign_up,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
+const OTHER_EMAIL: &str = "budi@kopibudi.example";
 
 fn delta(ingredient: u32, quantity: &str) -> Value {
     json!({"ingredientId": id(ingredient), "quantity": quantity})
@@ -25,6 +26,13 @@ fn group(number: u32, name: &str, options: Vec<Value>) -> Value {
         "id": id(number), "name": name, "minChoices": 1, "maxChoices": 1, "isActive": true,
         "options": options,
     })
+}
+
+// An option with the id that the client made.
+fn option_with_id(number: u32, name: &str, price_delta: i64) -> Value {
+    let mut body = option(name, price_delta, vec![]);
+    body["id"] = json!(id(number));
+    body
 }
 
 // The body of a replace of a group as it was read back.
@@ -172,6 +180,236 @@ async fn a_modifier_group_is_made_read_replaced_and_listed_with_all_its_options(
 }
 
 #[tokio::test]
+async fn an_option_has_the_id_the_client_made_and_a_repeat_makes_no_second_option() {
+    let (mut f, owner) = shop().await;
+    let path = group_path(401);
+    let (large, small) = (
+        option_with_id(411, "Large", 3000),
+        option_with_id(412, "Small", 0),
+    );
+    let create = group(401, "Size", vec![large, small.clone()]);
+    let made = created(&f.post(GROUPS, &owner, &create).await).clone();
+    assert_eq!(option_ids(&made), [id(411), id(412)]);
+    assert_eq!(ok(&f.post(GROUPS, &owner, &create).await), &made);
+    // The ids are values of the create, so another one or none is another group.
+    for other in [option_with_id(413, "Small", 0), option("Small", 0, vec![])] {
+        let mut body = create.clone();
+        body["options"][1] = other;
+        id_conflict(&f.post(GROUPS, &owner, &body).await);
+    }
+
+    // A replace changes the option that the group has, makes the new one and archives the third.
+    let mut replace = replace_group(&made);
+    replace["options"] = json!([
+        option_with_id(411, "Large", 4000),
+        option_with_id(413, "Jumbo", 6000),
+    ]);
+    let replaced = ok(&f.put(&path, &owner, &replace).await).clone();
+    assert_eq!(option_ids(&replaced), [id(411), id(413), id(412)]);
+    assert_eq!(replaced["options"][0]["priceDelta"], 4000);
+    assert_eq!(replaced["options"][2]["isActive"], false);
+    let audits = f.count("audit_event").await;
+    assert_eq!(ok(&f.put(&path, &owner, &replace).await), &replaced);
+    assert_eq!(ok(&f.post(GROUPS, &owner, &create).await), &replaced);
+    assert_eq!(f.count("audit_event").await, audits);
+
+    // Somebody else changes the group before the requests are sent again. The create changes
+    // nothing. The replace writes its values again and archives the option it does not know.
+    let mut between = replace_group(&replaced);
+    between["options"] = json!([
+        option_with_id(411, "Large", 4000),
+        option_with_id(413, "Jumbo", 7000),
+        option_with_id(414, "Mini", 0),
+        small,
+    ]);
+    let changed = ok(&f.put(&path, &owner, &between).await).clone();
+    assert_eq!(ok(&f.post(GROUPS, &owner, &create).await), &changed);
+    let again = ok(&f.put(&path, &owner, &replace).await).clone();
+    assert_eq!(option_ids(&again), [id(411), id(413), id(414), id(412)]);
+    assert_eq!(again["options"][1], replaced["options"][1]);
+    for archived in [2, 3] {
+        assert_eq!(again["options"][archived]["isActive"], false);
+    }
+    assert_eq!(f.count("modifier_option").await, 4);
+}
+
+#[tokio::test]
+async fn an_option_id_of_another_group_is_refused_and_writes_nothing() {
+    let (mut f, owner) = shop().await;
+    let size = group(
+        401,
+        "Size",
+        vec![
+            option_with_id(411, "Large", 0),
+            option_with_id(412, "Small", 0),
+        ],
+    );
+    created(&f.post(GROUPS, &owner, &size).await);
+    let ice = group(402, "Ice", vec![option_with_id(421, "Less", 0)]);
+    let ice = created(&f.post(GROUPS, &owner, &ice).await).clone();
+    // An archived option keeps its id too.
+    let mut only_large = replace_of(&size);
+    only_large["options"] = json!([option_with_id(411, "Large", 0)]);
+    let size = ok(&f.put(&group_path(401), &owner, &only_large).await).clone();
+
+    let audits = f.count("audit_event").await;
+    for (taken, name) in [(411, "Large"), (412, "Small")] {
+        let options = vec![
+            option_with_id(431, "New", 0),
+            option_with_id(taken, name, 0),
+        ];
+        let body = group(403, "Cup", options);
+        let refused = |reply: &Reply| {
+            assert_error(reply, StatusCode::CONFLICT, "E-100009", "options.1.id");
+        };
+        refused(&f.post(GROUPS, &owner, &body).await);
+        let replace = replace_of(&body);
+        refused(&f.put(&group_path(402), &owner, &replace).await);
+    }
+    let twice = vec![option_with_id(431, "A", 0), option_with_id(431, "B", 0)];
+    let twice = group(403, "Cup", twice);
+    bad_body(&f.post(GROUPS, &owner, &twice).await, "options.1.id");
+    assert_eq!(ok(&f.get(GROUPS, &owner).await), &json!([ice, size]));
+    assert_eq!(f.count("modifier_option").await, 3);
+    assert_eq!(f.count("audit_event").await, audits);
+
+    // The options of another tenant are other options, also with the same ids.
+    sign_up(&f.app, &mut f.inbox, OTHER_EMAIL).await;
+    let other = f.sign_in(OTHER_EMAIL).await;
+    let same = group(401, "Theirs", vec![option_with_id(411, "Theirs", 0)]);
+    let same = created(&f.post(GROUPS, &other, &same).await).clone();
+    assert_eq!(option_ids(&same), [id(411)]);
+    let mut more = replace_group(&same);
+    more["options"] = json!([
+        option_with_id(411, "Theirs", 0),
+        option_with_id(421, "Too", 0)
+    ]);
+    let more = ok(&f.put(&group_path(401), &other, &more).await).clone();
+    assert_eq!(option_ids(&more), [id(411), id(421)]);
+    assert_eq!(ok(&f.get(GROUPS, &owner).await), &json!([ice, size]));
+}
+
+#[tokio::test]
+async fn an_option_id_is_made_once_by_requests_at_the_same_time() {
+    let (mut f, owner) = shop().await;
+    let path = group_path(401);
+    let large = option_with_id(411, "Large", 0);
+    let size = group(401, "Size", vec![large.clone()]);
+    created(&f.post(GROUPS, &owner, &size).await);
+    let ice = group(402, "Ice", vec![option_with_id(421, "Less", 0)]);
+    created(&f.post(GROUPS, &owner, &ice).await);
+    let with_new = |number: u32| {
+        let mut body = replace_of(&size);
+        body["options"] = json!([large, option_with_id(number, "New", 0)]);
+        body
+    };
+
+    // The same replace two times: the second one finds the option that the first one made.
+    let body = with_new(412);
+    let lock = "select 1 from modifier_group for update";
+    let mut held = f.hold(lock).await;
+    let (first, second, ()) = tokio::join!(
+        f.put(&path, &owner, &body),
+        f.put(&path, &owner, &body),
+        commit_once_waiting(&f, &mut held, 2),
+    );
+    assert_eq!(ok(&first), ok(&second));
+    assert_eq!(option_ids(ok(&first)), [id(411), id(412)]);
+
+    // Another group takes the id between the read and the insert.
+    let mut held = f
+        .hold(&format!(
+            "insert into modifier_option
+                 (tenant_id, id, group_id, name, price_delta, is_active, position)
+             select tenant_id, '{}', id, 'Taken', 0, true, 1 from modifier_group where id = '{}'",
+            id(413),
+            id(402)
+        ))
+        .await;
+    let body = with_new(413);
+    let (reply, ()) = tokio::join!(
+        f.put(&path, &owner, &body),
+        commit_once_waiting(&f, &mut held, 1),
+    );
+    assert_error(&reply, StatusCode::CONFLICT, "E-100009", "options.1.id");
+    assert_eq!(f.count("modifier_option").await, 4);
+}
+
+// The largest valid body of any JSON operation but `pushOperations`: every list and name at its
+// most, and the names escaped, which takes 12 bytes for a character.
+#[tokio::test]
+async fn the_largest_modifier_group_is_stored_and_a_body_over_256_kib_is_refused() {
+    let (f, owner) = shop().await;
+    for number in 303..321 {
+        created(
+            &f.post(ITEMS, &owner, &ingredient(number, &format!("I{number}")))
+                .await,
+        );
+    }
+    let name = |number: u32| format!("{number:02}{}", "\u{1F600}".repeat(78));
+    // The first two have the largest price changes a sale takes.
+    let options = (0..50)
+        .map(|number| {
+            let deltas = (301..321).map(|i| delta(i, "-123456789.123")).collect();
+            let price_delta = match number {
+                0 => 10_000_000_000_000,
+                1 => -10_000_000_000_000,
+                _ => 0,
+            };
+            option(&name(number), price_delta, deltas)
+        })
+        .collect();
+    let largest = group(401, &name(50), options)
+        .to_string()
+        .replace('\u{1F600}', r"\ud83d\ude00");
+    let post = |body: String| {
+        let mut request =
+            common::post_json_with(GROUPS, Some(&owner.cookie), Some(&owner.csrf), &Value::Null);
+        *request.body_mut() = body.into();
+        common::send(&f.app, request)
+    };
+
+    assert!(largest.len() > 128 * 1024);
+    // Padded with spaces, which JSON allows after a value.
+    let padded = |length: usize| largest.clone() + &" ".repeat(length - largest.len());
+    assert_error(
+        &post(padded(256 * 1024 + 1)).await,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "E-100006",
+        "_root",
+    );
+    created(&post(padded(256 * 1024)).await);
+}
+
+#[tokio::test]
+async fn a_group_is_saved_after_one_of_its_ingredients_became_a_product() {
+    let (f, owner) = shop().await;
+    let body = group(401, "Size", vec![option("Large", 0, vec![delta(301, "1")])]);
+    created(&f.post(GROUPS, &owner, &body).await);
+    let mut product = replace_of(&item(301, "Sugar"));
+    product["isStocked"] = json!(true);
+    ok(&f.put(&item_path(301), &owner, &product).await);
+
+    let mut renamed = replace_group(&ok(&f.get(&group_path(401), &owner).await).clone());
+    renamed["name"] = json!("Cup size");
+    let saved = ok(&f.put(&group_path(401), &owner, &renamed).await).clone();
+    assert_eq!(saved["name"], "Cup size");
+    assert_eq!(
+        saved["options"][0]["ingredientDeltas"],
+        json!([delta(301, "1")])
+    );
+
+    // A plain item that the group did not hold is still refused.
+    renamed["options"][0]["ingredientDeltas"] = json!([delta(301, "1"), delta(201, "1")]);
+    assert_error(
+        &f.put(&group_path(401), &owner, &renamed).await,
+        StatusCode::BAD_REQUEST,
+        "E-210007",
+        "options.0.ingredientDeltas.1.ingredientId",
+    );
+}
+
+#[tokio::test]
 async fn createmodifiergroup_and_replacemodifiergroup_refuse_what_the_rules_do_not_allow() {
     let (mut f, owner) = shop().await;
     let good = || group(401, "Size", vec![option("Large", 0, vec![delta(301, "1")])]);
@@ -191,6 +429,20 @@ async fn createmodifiergroup_and_replacemodifiergroup_refuse_what_the_rules_do_n
         (with("minChoices", json!(-1)), "minChoices"),
         (with("maxChoices", json!(0)), "maxChoices"),
         (with("id", json!("not-an-id")), "id"),
+        (
+            with(
+                "options",
+                json!([option("Large", 10_000_000_000_001, vec![])]),
+            ),
+            "options.0.priceDelta",
+        ),
+        (
+            with(
+                "options",
+                json!([option("Large", -10_000_000_000_001, vec![])]),
+            ),
+            "options.0.priceDelta",
+        ),
         (
             with_delta(vec![delta(301, "1.2345")]),
             "options.0.ingredientDeltas.0.quantity",
@@ -274,32 +526,18 @@ async fn createmodifiergroup_and_replacemodifiergroup_refuse_what_the_rules_do_n
         "E-210007",
         "options.0.ingredientDeltas.1.ingredientId",
     );
-    // A new group has no option an `id` could name.
-    let mut named = good();
-    named["options"][0]["id"] = json!(id(777));
-    refused(
-        f.post(GROUPS, &owner, &named).await,
-        StatusCode::BAD_REQUEST,
-        "E-210016",
-        "options.0.id",
-    );
+    let mut malformed = good();
+    malformed["options"][0]["id"] = json!("not-an-id");
+    bad_body(&f.post(GROUPS, &owner, &malformed).await, "options.0.id");
     assert_eq!(f.count("modifier_option").await, 0);
 
-    // A replace: the group, an option that is not its own, an option named twice.
+    // A replace: the group, an option named twice.
     let made = created(&f.post(GROUPS, &owner, &good()).await).clone();
-    let mut body = replace_group(&made);
     refused(
-        f.put(&group_path(999), &owner, &body).await,
+        f.put(&group_path(999), &owner, &replace_group(&made)).await,
         StatusCode::NOT_FOUND,
         "E-210015",
         "_root",
-    );
-    body["options"][0]["id"] = json!(id(777));
-    refused(
-        f.put(&group_path(401), &owner, &body).await,
-        StatusCode::BAD_REQUEST,
-        "E-210016",
-        "options.0.id",
     );
     let mut repeated = replace_group(&made);
     repeated["options"] = json!([made["options"][0], made["options"][0]]);

@@ -10,8 +10,10 @@ const INTERVAL: Duration = Duration::from_secs(3600);
 // The pool's statement_timeout is 5 s, so one statement deletes a bounded batch.
 const BATCH: i32 = 1000;
 
-// The functions are in migrations/20261220000003_job_purge_functions.sql. Password reset tokens are
-// not here: identity_request_reset deletes the expired ones.
+// The functions are in the migrations 20261220000003_job_purge_functions.sql,
+// 20261220000004_sync_changes.sql, 20261220000023_push_alerts.sql and
+// 20261224700001_create_platform_tables.sql. Password reset tokens are not here:
+// identity_request_reset deletes the expired ones.
 pub(super) fn jobs() -> Vec<Job> {
     vec![
         job("purge_credentials", &["identity_purge_credential"]),
@@ -26,6 +28,7 @@ pub(super) fn jobs() -> Vec<Job> {
         job("purge_invitations", &["identity_purge_invitation"]),
         job("purge_sync_tombstones", &["identity_purge_sync_change"]),
         job("purge_push", &["identity_purge_push"]),
+        job("purge_platform_audit", &["identity_purge_platform_audit"]),
     ]
 }
 

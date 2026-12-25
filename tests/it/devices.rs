@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -6,11 +8,13 @@ use crate::common::{
     APP_SIGN_IN, EMAIL, PASSWORD, REFRESH_DEVICE, Reply, SignedIn, assert_error,
     assert_not_signed_in, bearer,
     device::{
-        DEVICES, Enrolled, KEY_A, KEY_B, TestKey, codes_path, device_path, enrol_proof,
+        DEVICES, Enrolled, KEY_A, KEY_B, TestKey, Till, codes_path, device_path, enrol_proof,
         invalid_code, invalid_key, invalid_proof, refresh_proof, revoke_path, wrong_secret,
     },
-    fixture::{Fixture, column, commit_later, created, id, ok},
-    is_token, key_der, out_of_scope, post_json, request, send, sign_up,
+    fixture::{Fixture, column, commit_later, commit_once_waiting, created, id, ok},
+    is_token, key_der, out_of_scope, post_json, request, run, send, sign_up,
+    sync::{op, statuses, till_shop},
+    until_waiting,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -62,6 +66,50 @@ impl Fixture {
     async fn devices(&mut self) -> i64 {
         self.count("device").await
     }
+
+    // The till with the pair that its refresh token gives.
+    async fn renew(&self, till: &Till) -> Till {
+        till.renewed(ok(&self.refresh_with(&KEY_A, &till.device).await))
+    }
+
+    // Moves back the time since when each used refresh token is spent or over.
+    async fn rotated_earlier(&mut self, by: &str) {
+        self.run(&format!(
+            "update credential set rotated_at = rotated_at - interval '{by}'
+               where rotated_at is not null"
+        ))
+        .await;
+    }
+
+    // Every device token as it is stored, with the version of its row, so any write shows.
+    async fn device_tokens(&mut self) -> String {
+        self.scalar(
+            "select string_agg(c.xmin::text || c::text, ' ' order by c.id) from credential c
+             where c.device_id is not null",
+        )
+        .await
+    }
+}
+
+// Two requests at the same time. The refresh token of the till is locked until both wait: the first
+// one for that token, which it has to write, and the second one for the first. `second` may also be
+// more than one request.
+async fn in_turn<T>(
+    f: &Fixture,
+    till: &Till,
+    first: impl Future<Output = Reply>,
+    second: impl Future<Output = T>,
+) -> (Reply, T) {
+    let token = &till.device.refresh_id;
+    let lock = format!("select from credential where id = '{token}' for update");
+    let mut held = f.hold(&lock).await;
+    let second = async {
+        let mut watch = f.db.connect("postgres").await;
+        until_waiting(&mut watch, 1).await;
+        second.await
+    };
+    let (one, two, ()) = tokio::join!(first, second, commit_once_waiting(f, &mut held, 2));
+    (one, two)
 }
 
 #[tokio::test]
@@ -340,6 +388,16 @@ async fn a_code_for_a_device_enrols_it_again_with_a_new_key_and_epoch() {
     let third = f.enrolled(&owner, 1, &KEY_B).await;
     assert_eq!(third.letter, "B");
 
+    // The audit entry of a move keeps the letter the device had.
+    let code = f.code(&owner, 1, Some(&held.device)).await;
+    created(&f.enrol(&code, &KEY_A, Some(&held.device)).await);
+    let (before, after) = f.audit_values("device.reenrol").await;
+    assert_eq!(
+        before,
+        Some(json!({"outletId": id(2), "deviceLetter": "A"}))
+    );
+    assert_eq!(after, Some(json!({"outletId": id(1), "deviceLetter": "C"})));
+
     // A revoked device is not enrolled again, and a code made before the revoke dies with it.
     let before_revoke = f.code(&owner, 1, Some(&first.device)).await;
     f.run(&format!(
@@ -352,6 +410,36 @@ async fn a_code_for_a_device_enrols_it_again_with_a_new_key_and_epoch() {
         .post(&codes_path(1), &owner, &json!({"deviceId": first.device}))
         .await;
     assert_error(&reply, StatusCode::FORBIDDEN, "E-170005", "_root");
+}
+
+#[tokio::test]
+async fn a_till_that_sends_its_live_id_needs_a_code_made_for_it() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    let till = f.enrolled(&owner, 1, &KEY_A).await;
+
+    // As a new device it would get an epoch under which nothing it queued can be booked.
+    let code = f.code(&owner, 1, None).await;
+    invalid_code(&f.enrol(&code, &KEY_B, Some(&till.device)).await);
+    assert!(!f.code_is_spent(&code).await);
+    assert_eq!(f.attempts(&code).await, 0);
+    assert_eq!(f.devices().await, 1);
+
+    // Another tenant learns nothing from the id.
+    sign_up(&f.app, &mut f.inbox, OTHER_EMAIL).await;
+    let other = f.sign_in(OTHER_EMAIL).await;
+    f.add_outlet(&other, 2, "Kedai 2").await;
+    let theirs = f.code(&other, 2, None).await;
+    created(&f.enrol(&theirs, &KEY_B, Some(&till.device)).await);
+
+    let again = f.till_of(&owner, 1, &KEY_B, Some(&till.device)).await;
+    let reply = f.push(&again, &[op(&till.epoch, 1, 1)], 0).await;
+    assert_eq!(statuses(&reply), ["applied"]);
+
+    // A revoked till is a new device with the same code.
+    ok(&f.revoke(&till.device, &owner).await);
+    created(&f.enrol(&code, &KEY_A, Some(&till.device)).await);
 }
 
 #[tokio::test]
@@ -534,21 +622,15 @@ async fn a_refresh_needs_a_valid_proof_and_a_bad_one_changes_nothing() {
         .await;
     assert_eq!(live_access, 1);
 
-    // Within the 60 seconds the same token gives one more pair, once.
-    ok(&f.refresh_with(&KEY_A, &device).await);
-    // After a grace that is used, or after 60 seconds, a token is spent. With a bad proof it is
-    // only refused: the family lives and the newest token still works.
-    f.run(
-        "update credential set rotated_at = rotated_at - interval '2 minutes'
-           where rotated_at is not null",
-    )
-    .await;
+    // Two minutes after the new pair made a call, the old token is a reuse. With a bad proof it is
+    // only refused, and nothing changes.
+    ok(&f.status_by(pair["accessToken"].as_str().unwrap()).await);
+    f.rotated_earlier("2 minutes").await;
+    let tokens = f.device_tokens().await;
     invalid_proof(&f.refresh(&device.refresh, &wrong_proofs[0]).await);
-    let live: i64 = f.count("credential where device_id is not null").await;
-    assert!(live >= 4, "{live}");
+    assert_eq!(f.device_tokens().await, tokens);
 
-    // With a valid proof the same spent token is a reuse: the family is revoked, and the newest
-    // token with it.
+    // With a valid proof the family is revoked, and the newest token with it.
     invalid_proof(&f.refresh_with(&KEY_A, &device).await);
     let family: i64 = f
         .scalar(&format!(
@@ -561,6 +643,197 @@ async fn a_refresh_needs_a_valid_proof_and_a_bad_one_changes_nothing() {
     // The device itself is still enrolled, and the other device is untouched.
     assert_eq!(f.devices().await, 2);
     ok(&f.refresh_with(&KEY_B, &other).await);
+}
+
+#[tokio::test]
+async fn a_till_that_loses_the_answers_of_a_day_stays_signed_in() {
+    let (mut f, _, till, _) = till_shop(&["Kedai 1"]).await;
+    ok(&f.status_by(&till.access).await);
+
+    // The same token gives a new pair each time, hours after its first use.
+    let first = f.renew(&till).await;
+    f.rotated_earlier("8 hours").await;
+    let second = f.renew(&till).await;
+    f.rotated_earlier("8 hours").await;
+    let third = f.renew(&till).await;
+
+    for ended in [&till, &first, &second] {
+        assert_not_signed_in(&f.status_by(&ended.access).await);
+    }
+    ok(&f.status_by(&third.access).await);
+    f.renew(&third).await;
+}
+
+#[tokio::test]
+async fn the_first_call_with_a_new_pair_ends_the_old_token() {
+    let (mut f, _, till, _) = till_shop(&["Kedai 1"]).await;
+    f.renew(&till).await;
+    f.rotated_earlier("8 hours").await;
+    let pair = f.renew(&till).await;
+    // It counts although its body is refused after the sign-in.
+    let app = Some("cashier-android");
+    let call = f.pull_with(&pair.access, app, &json!({})).await;
+    assert_eq!(call.status, StatusCode::BAD_REQUEST, "{}", call.body);
+
+    // The second call writes nothing.
+    let tokens = f.device_tokens().await;
+    ok(&f.status_by(&pair.access).await);
+    assert_eq!(f.device_tokens().await, tokens);
+
+    // For 60 seconds after the call, and not after the exchange hours ago, a late copy of a
+    // refresh is only refused.
+    f.rotated_earlier("50 seconds").await;
+    let tokens = f.device_tokens().await;
+    invalid_proof(&f.refresh_with(&KEY_A, &till.device).await);
+    assert_eq!(f.device_tokens().await, tokens);
+    ok(&f.status_by(&pair.access).await);
+
+    // Then it is a reuse, and the pair in use ends with it.
+    f.rotated_earlier("11 seconds").await;
+    invalid_proof(&f.refresh_with(&KEY_A, &till.device).await);
+    assert_not_signed_in(&f.status_by(&pair.access).await);
+    invalid_proof(&f.refresh_with(&KEY_A, &pair.device).await);
+}
+
+#[tokio::test]
+async fn a_till_goes_on_with_an_earlier_pair_until_a_newer_one_is_used() {
+    let (mut f, _, till, _) = till_shop(&["Kedai 1"]).await;
+    // The till has the first pair. Late copies of its request gave the other two to nobody.
+    let first = f.renew(&till).await;
+    let second = f.renew(&till).await;
+    f.renew(&till).await;
+    assert_not_signed_in(&f.status_by(&first.access).await);
+    f.rotated_earlier("8 hours").await;
+    f.renew(&first).await;
+    // That ended the token before the first pair, and nothing after it. The 60 seconds start only
+    // here, so the ended token is refused and the family stays.
+    invalid_proof(&f.refresh_with(&KEY_A, &till.device).await);
+    let next = f.renew(&second).await;
+
+    invalid_proof(&f.refresh_with(&KEY_A, &first.device).await);
+    ok(&f.status_by(&next.access).await);
+    invalid_proof(&f.refresh_with(&KEY_A, &second.device).await);
+}
+
+#[tokio::test]
+async fn a_copy_of_a_till_is_found_also_when_the_two_take_turns() {
+    let (mut f, _, till, _) = till_shop(&["Kedai 1"]).await;
+    // The copy has the key and the refresh token of the till. Each of the two gets a new pair as
+    // long as the other makes no call.
+    let copy = f.renew(&till).await;
+    let till = f.renew(&till).await;
+    let copy = f.renew(&copy).await;
+    let till = f.renew(&till).await;
+    let copy = f.renew(&copy).await;
+    ok(&f.status_by(&copy.access).await);
+
+    // Now the till is refused, and its second try a minute later ends the copy.
+    assert_not_signed_in(&f.status_by(&till.access).await);
+    invalid_proof(&f.refresh_with(&KEY_A, &till.device).await);
+    ok(&f.status_by(&copy.access).await);
+    f.rotated_earlier("61 seconds").await;
+    invalid_proof(&f.refresh_with(&KEY_A, &till.device).await);
+    assert_not_signed_in(&f.status_by(&copy.access).await);
+    invalid_proof(&f.refresh_with(&KEY_A, &copy.device).await);
+}
+
+#[tokio::test]
+async fn a_first_call_and_a_refresh_that_replaces_its_pair_never_both_work() {
+    let (f, _, till, _) = till_shop(&["Kedai 1"]).await;
+
+    let pair = f.renew(&till).await;
+    let call = f.status_by(&pair.access);
+    let refresh = f.refresh_with(&KEY_A, &till.device);
+    let (call, refresh) = in_turn(&f, &till, call, refresh).await;
+    ok(&call);
+    invalid_proof(&refresh);
+    ok(&f.status_by(&pair.access).await);
+
+    let till = pair;
+    let pair = f.renew(&till).await;
+    let refresh = f.refresh_with(&KEY_A, &till.device);
+    let call = f.status_by(&pair.access);
+    let (refresh, call) = in_turn(&f, &pair, refresh, call).await;
+    ok(&refresh);
+    assert_not_signed_in(&call);
+    // The refused call ended nothing: the token gives one more pair, and that one works.
+    let pair = f.renew(&till).await;
+    ok(&f.status_by(&pair.access).await);
+}
+
+#[tokio::test]
+async fn two_first_calls_at_once_both_work_and_of_two_refreshes_the_last_pair_is_live() {
+    let (f, _, till, _) = till_shop(&["Kedai 1"]).await;
+
+    let refresh = || f.refresh_with(&KEY_A, &till.device);
+    let (one, two) = in_turn(&f, &till, refresh(), refresh()).await;
+    let (first, pair) = (till.renewed(ok(&one)), till.renewed(ok(&two)));
+    assert_not_signed_in(&f.status_by(&first.access).await);
+
+    let call = || f.status_by(&pair.access);
+    let (one, two) = in_turn(&f, &till, call(), call()).await;
+    ok(&one);
+    ok(&two);
+    // The second refresh saw the pair of the first one, so the calls ended that pair too.
+    invalid_proof(&f.refresh_with(&KEY_A, &first.device).await);
+}
+
+#[tokio::test]
+async fn two_reuses_at_once_are_both_refused_and_end_the_family() {
+    let (mut f, _, till, _) = till_shop(&["Kedai 1"]).await;
+    let first = f.renew(&till).await;
+    let second = f.renew(&first).await;
+    ok(&f.status_by(&second.access).await);
+    f.rotated_earlier("2 minutes").await;
+
+    let one = f.refresh_with(&KEY_A, &till.device);
+    let two = f.refresh_with(&KEY_A, &first.device);
+    let (one, two) = in_turn(&f, &second, one, two).await;
+    invalid_proof(&one);
+    invalid_proof(&two);
+    assert_not_signed_in(&f.status_by(&second.access).await);
+}
+
+// The reuse waits for a refresh token while it deletes the family. A first call that did not lock
+// the device would hold its access token, which the reuse deletes next, and wait for the same
+// refresh token: a deadlock.
+#[tokio::test]
+async fn a_reuse_and_two_first_calls_at_once_all_answer_and_the_family_ends() {
+    let (mut f, _, till, _) = till_shop(&["Kedai 1"]).await;
+    let first = f.renew(&till).await;
+    f.renew(&first).await;
+    f.rotated_earlier("2 minutes").await;
+    let pair = f.renew(&first).await;
+
+    let reuse = f.refresh_with(&KEY_A, &till.device);
+    let call = || f.status_by(&pair.access);
+    let calls = async { tokio::join!(call(), call()) };
+    let (reuse, (one, two)) = in_turn(&f, &first, reuse, calls).await;
+    invalid_proof(&reuse);
+    assert_not_signed_in(&one);
+    assert_not_signed_in(&two);
+    invalid_proof(&f.refresh_with(&KEY_A, &pair.device).await);
+}
+
+#[tokio::test]
+async fn an_enrolment_refuses_the_call_and_the_refresh_that_wait_for_it() {
+    let (f, owner, till, _) = till_shop(&["Kedai 1"]).await;
+    let device = Some(till.device.device.as_str());
+
+    let pair = f.renew(&till).await;
+    let code = f.code(&owner, 1, device).await;
+    let enrol = f.enrol(&code, &KEY_A, device);
+    let (enrolled, call) = in_turn(&f, &pair, enrol, f.status_by(&pair.access)).await;
+    created(&enrolled);
+    assert_not_signed_in(&call);
+
+    let till = f.till_of(&owner, 1, &KEY_A, device).await;
+    let code = f.code(&owner, 1, device).await;
+    let enrol = f.enrol(&code, &KEY_A, device);
+    let refresh = f.refresh_with(&KEY_A, &till.device);
+    let (enrolled, refresh) = in_turn(&f, &till, enrol, refresh).await;
+    created(&enrolled);
+    invalid_proof(&refresh);
 }
 
 #[tokio::test]
@@ -617,6 +890,40 @@ async fn a_revoked_device_refreshes_for_a_push_only_until_it_drains_or_7_days_pa
     .await;
     let reply = f.refresh_with(&KEY_A, &renewed).await;
     assert_error(&reply, StatusCode::FORBIDDEN, "E-170005", "_root");
+}
+
+#[tokio::test]
+async fn a_revoked_device_that_lost_the_answers_to_its_refreshes_still_pushes() {
+    let (mut f, owner, till, ctx) = till_shop(&["Kedai 1"]).await;
+    let device = till.device;
+    ok(&f.refresh_with(&KEY_A, &device).await);
+    f.run(
+        "update credential set rotated_at = rotated_at - interval '2 minutes'
+           where rotated_at is not null",
+    )
+    .await;
+    ok(&f
+        .post(&revoke_path(&device.device), &owner, &json!({}))
+        .await);
+
+    // Past the grace, and then a third use.
+    ok(&f.refresh_with(&KEY_A, &device).await);
+    let reply = f.refresh_with(&KEY_A, &device).await;
+    let pair = ok(&reply);
+    let renewed = Till {
+        device: device.renewed(pair),
+        access: pair["accessToken"].as_str().unwrap().to_owned(),
+    };
+    let reply = f.push(&renewed, &[ctx.open(1, 1, 0)], 0).await;
+    assert_eq!(statuses(&reply), ["applied"]);
+
+    // An expired token is still refused.
+    f.run(
+        "update credential set expires_at = now(), idle_expires_at = now()
+           where kind = 'device_refresh'",
+    )
+    .await;
+    invalid_proof(&f.refresh_with(&KEY_A, &device).await);
 }
 
 // Five devices in two outlets, each in a known state and with its own name, enrolment and contact.
@@ -824,6 +1131,7 @@ async fn a_device_shows_its_fields_and_none_of_its_secrets() {
             "lastSyncAt",
             "name",
             "outletId",
+            "pendingOperationCount",
             "revokedAt",
             "state",
             "updatedAt",
@@ -1186,6 +1494,63 @@ async fn a_revoke_keeps_the_credential_and_ends_the_codes_of_the_device() {
 }
 
 #[tokio::test]
+async fn a_revoke_is_later_than_a_push_that_it_waited_for() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    let device = f.enrolled(&owner, 1, &KEY_A).await.device;
+    // A push holds the row of the device and sets `last_sync_at` after the revoke has started.
+    let mut push = f
+        .hold(&format!(
+            "select from device where id = '{device}' for no key update"
+        ))
+        .await;
+
+    let (path, body) = (revoke_path(&device), json!({}));
+    let revoke = f.post(&path, &owner, &body);
+    let commit = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        run(
+            &mut push,
+            "update device set last_sync_at = clock_timestamp()",
+        )
+        .await;
+        run(&mut push, "commit").await;
+    };
+    let (reply, ()) = tokio::join!(revoke, commit);
+    ok(&reply);
+    let later: bool = f
+        .scalar("select revoked_at > last_sync_at from device")
+        .await;
+    assert!(later, "the push looks like one since the revoke");
+}
+
+#[tokio::test]
+async fn a_person_deactivated_while_their_revoke_waits_revokes_nothing() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    let device = f.enrolled(&owner, 1, &KEY_A).await.device;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    // The device is locked too, so a revoke that does not look at the profile waits as well.
+    let mut other = f.hold("select from device for no key update").await;
+    run(
+        &mut other,
+        &format!("update staff set deactivated_at = now() where name = '{MANAGER_EMAIL}'"),
+    )
+    .await;
+
+    let (path, body) = (revoke_path(&device), json!({}));
+    let (reply, ()) = tokio::join!(
+        f.post(&path, &manager, &body),
+        commit_once_waiting(&f, &mut other, 1)
+    );
+    assert_not_signed_in(&reply);
+    let is_live: bool = f.scalar("select revoked_at is null from device").await;
+    assert!(is_live);
+}
+
+#[tokio::test]
 async fn a_profile_deactivated_while_the_request_ran_leaves_no_live_code() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
@@ -1206,4 +1571,23 @@ async fn a_profile_deactivated_while_the_request_ran_leaves_no_live_code() {
     assert_error(&reply, StatusCode::UNAUTHORIZED, "E-110006", "_root");
     assert_eq!(f.count("device_enrolment_code").await, 0);
     assert_eq!(f.audit_entries("enrolment_code.create").await, 0);
+}
+
+#[tokio::test]
+async fn the_owner_app_reads_the_devices_and_writes_none() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.add_devices(1, &["A"]).await;
+    let device = f.device_id(1, "A").await;
+    let token = f.sign_in_app(EMAIL).await.access;
+
+    let listed = send(&f.app, bearer(Method::GET, DEVICES, &token)).await;
+    assert_eq!(column(ok(&listed), "id"), [device.as_str()]);
+    let path = device_path(&device);
+    let read = send(&f.app, bearer(Method::GET, &path, &token)).await;
+    assert_eq!(ok(&read)["id"], device);
+    assert_not_signed_in(&send(&f.app, bearer(Method::PATCH, &path, &token)).await);
+    let revoke = revoke_path(&device);
+    assert_not_signed_in(&send(&f.app, bearer(Method::POST, &revoke, &token)).await);
 }

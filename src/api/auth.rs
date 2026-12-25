@@ -14,7 +14,7 @@ use super::{
     envelope::EmptySuccessBody,
     error::{
         ApiError, CrossSiteRequest, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge,
-        RateLimited, RateLimitedOrBusy, identity_error, response_type,
+        RateLimited, RateLimitedOrBusy, identity_error, response_examples, response_type,
     },
     json::ApiJson,
     principal::{AnyPrincipal, Credential},
@@ -26,14 +26,19 @@ use crate::{
     db::Database,
     identity::{BusinessName, Email, Identity, Password, RegistrationCode, StartOutcome},
     mail::{Mailer, Message},
+    turnstile::Turnstile,
 };
 
 /// Request body of `startRegistration`.
 #[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct RegistrationStart {
     /// The address to register and to send the code to. The server trims it and makes it lowercase. A plain ASCII address: `local@domain`, with dots only between the atoms of the local part and at least two labels in the domain.
     #[schema(min_length = 3, max_length = 254, examples("siti@warungsiti.example"))]
     email: String,
+    /// The token of the Cloudflare Turnstile widget on the sign-up page. Required when the server has the challenge on, and ignored when it is off. A token lives 5 minutes and works once, so get a new one for every request.
+    #[schema(max_length = 2048, examples("XXXX.DUMMY.TOKEN.XXXX"))]
+    turnstile_token: Option<String>,
 }
 
 /// Request body of `confirmRegistration`.
@@ -71,7 +76,7 @@ pub(super) struct SessionCreate {
     operation_id = "startRegistration",
     tag = super::AUTH_TAG,
     summary = "Ask for a sign-up code by email",
-    description = "Stores a hash of a new 6-digit code for the address and emails the code, which lives 10 minutes. A repeat less than 2 minutes after the last code keeps that code and sends nothing, and a later repeat before the confirm replaces the code. When the address already has an account, no code is sent and the address is emailed a notice to sign in or reset its password instead, at most once in 2 minutes. The answer is the same in every case, so it does not tell which addresses have an account. After 100 wrong codes for one address in 24 hours, further starts for it send nothing and answer the same. An address gets at most 3 starts an hour: the next ones answer the same 200 and send nothing. A client address gets at most 20 requests an hour on this route and `confirmRegistration` together, and the next ones answer 429 `E-100007`. The emails go out after the answer. It stores no password.",
+    description = "Stores a hash of a new 6-digit code for the address and emails the code, which lives 10 minutes. A repeat less than 2 minutes after the last code keeps that code and sends nothing, and a later repeat before the confirm replaces the code. When the address already has an account, no code is sent and the address is emailed a notice to sign in or reset its password instead, at most once in 2 minutes. The answer is the same in every case, so it does not tell which addresses have an account. After 100 wrong codes for one address in 24 hours, further starts for it send nothing and answer the same. An address gets at most 3 codes or notices an hour: the starts after that answer the same 200 and send nothing. A start that makes no new code or notice, or that fails, is not counted. A client address gets at most 20 requests an hour on this route and `confirmRegistration` together, and the next ones answer 429 `E-100007`. The emails go out after the answer. It stores no password. The server may have a Cloudflare Turnstile challenge on. It then refuses a request whose `turnstileToken` is missing, not valid, expired or used with 400 `E-110017` and does nothing else. When the server cannot check a token because Cloudflare does not answer, it accepts the request.",
     request_body(
         content = RegistrationStart,
         description = "The address to register.",
@@ -79,10 +84,11 @@ pub(super) struct SessionCreate {
     ),
     responses(
         (status = OK, description = "The request is accepted. An email goes out if the address needs one.", body = EmptySuccessBody, example = EmptySuccessBody::ok),
-        (status = BAD_REQUEST, response = inline(InvalidStartRequest)),
+        (status = BAD_REQUEST, response = inline(InvalidSignUpRequest)),
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimited),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
@@ -90,19 +96,28 @@ pub(super) async fn start_registration(
     State(identity): State<Identity>,
     State(mailer): State<Mailer>,
     State(limiter): State<RateLimiter>,
+    State(turnstile): State<Option<Turnstile>>,
     ApiJson(body): ApiJson<RegistrationStart>,
 ) -> Result<Json<EmptySuccessBody>, ApiError> {
     let email = Email::parse(&body.email).ok_or(ApiError::InvalidEmail)?;
+    // Before the budget of the address, so a caller with no token cannot spend it, and before the
+    // database, so a refusal says nothing about the address.
+    if let Some(turnstile) = turnstile
+        && !turnstile.admits(body.turnstile_token.as_deref()).await
+    {
+        return Err(ApiError::InvalidTurnstileToken);
+    }
     // Over its budget an address gets the answer of an accepted start, with no database call and no
     // mail, so the budget does not show which addresses have an account.
     if !limiter.email_within_budget(EmailGroup::Start, &email, Instant::now()) {
         return Ok(Json(EmptySuccessBody::ok()));
     }
-    let outcome = identity
-        .start_registration(&email)
-        .await
-        .map_err(identity_error)?;
-    let message = match outcome {
+    let outcome = identity.start_registration(&email).await;
+    // Otherwise a person who taps again before the first mail arrives has no code left to ask for.
+    if matches!(outcome, Err(_) | Ok(StartOutcome::Dropped)) {
+        limiter.give_back_email(EmailGroup::Start, &email);
+    }
+    let message = match outcome.map_err(identity_error)? {
         StartOutcome::CodeStored(code) => Message::RegistrationCode { to: email, code },
         StartOutcome::AccountExists => Message::AccountExists { to: email },
         StartOutcome::Dropped => return Ok(Json(EmptySuccessBody::ok())),
@@ -135,6 +150,7 @@ pub(super) async fn start_registration(
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimitedOrBusy),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
@@ -206,7 +222,7 @@ pub(super) async fn create_session(
         .ok_or(ApiError::WrongCredentials)?;
     let subscription_status = subscription::load(&database, session.tenant_id).await?;
     Ok((
-        [(SET_COOKIE, cookie::set(&token)?)],
+        [(SET_COOKIE, cookie::BACK_OFFICE.set(&token)?)],
         Json(SessionBody::new(session, subscription_status)),
     ))
 }
@@ -243,7 +259,7 @@ pub(super) async fn get_session(
     operation_id = "deleteSession",
     tag = super::AUTH_TAG,
     summary = "Sign out of the back office or the owner app",
-    description = "Ends the session of the cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. With a bearer token it ends the whole token family instead: the access token, the refresh token and every token issued from them, which then answer `E-110006` and `E-110012`, and it sets no cookie. Other sessions of the account stay. A tenant in `read_only` can sign out.",
+    description = "Ends the session of the cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. With a bearer token it ends the whole token family instead: the access token, the refresh token and every token issued from them, which then answer `E-110006` and `E-110012`, and it sets no cookie. Other sessions of the account stay. An expired access token answers 401 `E-110006` and ends nothing, so the app refreshes first and then signs out. A tenant in `read_only` can sign out.",
     security(("session" = [], "csrf" = []), ("bearer" = [])),
     responses(
         (
@@ -255,6 +271,7 @@ pub(super) async fn get_session(
         ),
         (status = UNAUTHORIZED, response = NotSignedIn),
         (status = FORBIDDEN, response = CrossSiteRequest),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
@@ -269,7 +286,7 @@ pub(super) async fn delete_session(
                 .delete_session(token)
                 .await
                 .map_err(identity_error)?;
-            headers.insert(SET_COOKIE, cookie::clear()?);
+            headers.insert(SET_COOKIE, cookie::BACK_OFFICE.clear()?);
         }
         Credential::Bearer(token) => identity
             .delete_app_session(token)
@@ -280,6 +297,19 @@ pub(super) async fn delete_session(
 }
 
 response_type!(pub(super) InvalidStartRequest, ApiError::InvalidEmail, "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not a plain ASCII address of 3 to 254 characters (`E-110001`).");
+
+response_examples!(
+    InvalidSignUpRequest,
+    "The body is not valid JSON or does not match the schema (`E-100005`), `email` is not a plain ASCII address of 3 to 254 characters (`E-110001`), or the challenge is on and `turnstileToken` does not pass it (`E-110017`).",
+    [
+        ("email", "The address is not valid", ApiError::InvalidEmail),
+        (
+            "turnstileToken",
+            "The challenge is not passed",
+            ApiError::InvalidTurnstileToken
+        ),
+    ]
+);
 
 response_type!(
     InvalidConfirmRequest,

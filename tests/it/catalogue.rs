@@ -385,7 +385,7 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
     f.add_outlet(&owner, 2, "Kedai 2").await;
     add_category(&f, &owner, 101, "Drinks").await;
 
-    // `isIngredient` and `isTaxed` may be left out, and then they are false and true.
+    // `isIngredient`, `isTaxed` and `saleKind` may be left out, and then they are false, true and goods.
     let body = json!({
         "id": id(201), "name": "Iced tea", "categoryId": id(101), "barcode": "8991234567890",
         "price": 8000, "unit": "glass", "isStocked": false, "isActive": true,
@@ -401,9 +401,10 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
     assert_eq!(made["isIngredient"], false);
     assert_eq!(made["isTaxed"], true);
     assert_eq!(made["isActive"], true);
+    assert_eq!(made["saleKind"], "goods");
     assert_eq!(made["unavailableOutletIds"], json!([id(1), id(2)]));
     assert_eq!(made["createdAt"], made["updatedAt"]);
-    assert_eq!(made.as_object().unwrap().len(), 16, "{made}");
+    assert_eq!(made.as_object().unwrap().len(), 18, "{made}");
     assert_eq!(made["photo"], Value::Null);
     assert_eq!(made["modifierGroupIds"], json!([]));
     assert_eq!(made["currentRecipeVersionId"], Value::Null);
@@ -440,8 +441,12 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
     free["price"] = json!(0);
     assert_eq!(add_item(&f, &owner, &free).await["price"], 0);
     let mut large = item(205, "Gold");
-    large["price"] = json!(i64::MAX);
-    assert_eq!(add_item(&f, &owner, &large).await["price"], i64::MAX);
+    // The most a sale takes.
+    large["price"] = json!(10_000_000_000_000_i64);
+    assert_eq!(
+        add_item(&f, &owner, &large).await["price"],
+        10_000_000_000_000_i64
+    );
 
     let with = |key: &str, value: Value| {
         let mut body = item(206, "Coffee");
@@ -452,6 +457,7 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
     for (body, field) in [
         (with("price", Value::Null), "price"),
         (with("price", json!(-1)), "price"),
+        (with("price", json!(10_000_000_000_001_i64)), "price"),
         (with("name", json!("")), "name"),
         (with("name", json!("a".repeat(121))), "name"),
         (with("name", json!("Coffee ")), "name"),
@@ -559,6 +565,113 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
         "E-100008",
         "itemId",
     );
+}
+
+#[tokio::test]
+async fn a_service_has_no_tax_no_stock_and_is_no_ingredient() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let service = |n, kind: &str| {
+        json!({
+            "id": id(n), "name": kind, "price": 2500, "unit": "pcs", "isStocked": false,
+            "isActive": true, "saleKind": kind, "unavailableOutletIds": [],
+        })
+    };
+    for (n, kind) in [(202, "pass_through"), (204, "cash_withdrawal")] {
+        let made = created(&f.post(ITEMS, &owner, &service(n, kind)).await).clone();
+        assert_eq!(made["saleKind"], kind);
+        assert_eq!(made["isTaxed"], false);
+        let (_, after) = f.audit_values("item.create").await;
+        assert_eq!(after.unwrap()["saleKind"], kind);
+
+        for flag in ["isTaxed", "isStocked", "isIngredient"] {
+            let mut body = service(n + 1, kind);
+            body[flag] = json!(true);
+            bad_body(&f.post(ITEMS, &owner, &body).await, flag);
+        }
+    }
+    bad_body(
+        &f.post(ITEMS, &owner, &service(206, "service")).await,
+        "_root",
+    );
+    assert_eq!(f.count("item").await, 2);
+}
+
+#[tokio::test]
+async fn a_replace_needs_the_sale_kind() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let mut top_up = item(201, "Top-up");
+    top_up["saleKind"] = json!("pass_through");
+    top_up["isTaxed"] = json!(false);
+    add_item(&f, &owner, &top_up).await;
+
+    let mut without = replace_of(&top_up);
+    without.as_object_mut().unwrap().remove("saleKind");
+    bad_body(&f.put(&item_path(201), &owner, &without).await, "_root");
+    assert_eq!(
+        ok(&f.get(&item_path(201), &owner).await)["saleKind"],
+        "pass_through"
+    );
+
+    top_up["saleKind"] = json!("open_price");
+    let replaced = f.put(&item_path(201), &owner, &replace_of(&top_up)).await;
+    assert_eq!(ok(&replaced)["saleKind"], "open_price");
+    assert_eq!(ok(&f.get(ITEMS, &owner).await)[0]["saleKind"], "open_price");
+    let (before, after) = f.audit_values("item.update").await;
+    assert_eq!(before, Some(json!({"saleKind": "pass_through"})));
+    assert_eq!(after, Some(json!({"saleKind": "open_price"})));
+}
+
+#[tokio::test]
+async fn a_typed_cost_is_hidden_kept_and_cleared() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.take_from_managers("costs.view").await;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    let mut tea = item(201, "Tea");
+    tea["costAmount"] = json!("2800.50");
+    assert_eq!(add_item(&f, &owner, &tea).await["costAmount"], "2800.5");
+    let (_, after) = f.audit_values("item.create").await;
+    assert!(!after.unwrap().to_string().contains("cost"));
+    // The same cost written another way is a repeat.
+    tea["costAmount"] = json!("2800.5");
+    assert_eq!(f.post(ITEMS, &owner, &tea).await.status, StatusCode::OK);
+
+    // A user without `costs.view` reads null and sends it back, which keeps the cost.
+    let path = item_path(201);
+    let read = ok(&f.get(&path, &manager).await).clone();
+    assert_eq!(read["costAmount"], Value::Null);
+    assert_eq!(
+        ok(&f.get(ITEMS, &manager).await)[0]["costAmount"],
+        Value::Null
+    );
+    let mut renamed = replace_of(&read);
+    renamed["name"] = json!("Iced tea");
+    let reply = f.put(&path, &manager, &renamed).await;
+    assert_eq!(ok(&reply)["costAmount"], Value::Null);
+    assert_eq!(ok(&f.get(&path, &owner).await)["costAmount"], "2800.5");
+    // Any value from that user is refused.
+    renamed["costAmount"] = json!("2800.5");
+    denied(&f.put(&path, &manager, &renamed).await);
+    let mut other = item(202, "Coffee");
+    other["costAmount"] = json!("0");
+    denied(&f.post(ITEMS, &manager, &other).await);
+
+    let mut without = renamed.clone();
+    without.as_object_mut().unwrap().remove("costAmount");
+    bad_body(&f.put(&path, &owner, &without).await, "_root");
+    for bad in ["-1", "1.00001", "1000000000", ""] {
+        renamed["costAmount"] = json!(bad);
+        bad_body(&f.put(&path, &owner, &renamed).await, "costAmount");
+    }
+    renamed["costAmount"] = Value::Null;
+    let reply = f.put(&path, &owner, &renamed).await;
+    assert_eq!(ok(&reply)["costAmount"], Value::Null);
+    assert_eq!(ok(&f.get(&path, &owner).await)["costAmount"], Value::Null);
+    let (before, after) = f.audit_values("item.update").await;
+    assert_eq!(before, Some(json!({"isCostChanged": false})));
+    assert_eq!(after, Some(json!({"isCostChanged": true})));
 }
 
 #[tokio::test]
@@ -677,9 +790,9 @@ async fn updateitem_replaces_the_item_and_records_what_changed() {
 
     // Every field can change at once, and a field that is left out counts as null.
     let all = json!({
-        "name": "Hot tea", "categoryId": id(102), "price": 12000, "unit": "cup",
+        "name": "Hot tea", "categoryId": id(102), "price": 12000, "costAmount": null, "unit": "cup",
         "isStocked": true, "isIngredient": false, "isTaxed": false, "isActive": false,
-        "modifierGroupIds": [], "unavailableOutletIds": [id(3), id(2)],
+        "saleKind": "goods", "modifierGroupIds": [], "unavailableOutletIds": [id(3), id(2)],
     });
     let result = ok(&f.put(&item_path(201), &owner, &all).await).clone();
     assert_eq!(result["barcode"], Value::Null);
@@ -706,9 +819,9 @@ async fn updateitem_replaces_the_item_and_records_what_changed() {
 
     // A change of the outlets alone is audited and leaves the time of the item as it was.
     let outlets_only = json!({
-        "name": "Hot tea", "categoryId": id(102), "price": 12000, "unit": "cup",
+        "name": "Hot tea", "categoryId": id(102), "price": 12000, "costAmount": null, "unit": "cup",
         "isStocked": true, "isIngredient": false, "isTaxed": false, "isActive": false,
-        "modifierGroupIds": [], "unavailableOutletIds": [id(3)],
+        "saleKind": "goods", "modifierGroupIds": [], "unavailableOutletIds": [id(3)],
     });
     let audits = f.audit_entries("item.update").await;
     let result_after = ok(&f.put(&item_path(201), &owner, &outlets_only).await).clone();
@@ -789,9 +902,12 @@ async fn a_repeat_of_createitem_answers_the_stored_item_and_a_clash_of_ids_is_re
     f.add_outlet(&owner, 2, "Kedai 2").await;
     let mut tea = item(201, "Tea");
     tea["unavailableOutletIds"] = json!([id(1), id(2)]);
-    let made = add_item(&f, &owner, &tea).await;
+    let mut first = tea.clone();
+    first.as_object_mut().unwrap().remove("saleKind");
+    let made = add_item(&f, &owner, &first).await;
 
-    // The same values answer 200, the outlets in another order and the defaults left out included.
+    // The same values answer 200, the outlets in another order and the defaults left out or
+    // written included.
     let audits = f.audit_entries("item.create").await;
     let versions = f.count("sync_change").await;
     let mut again = tea.clone();
@@ -804,6 +920,7 @@ async fn a_repeat_of_createitem_answers_the_stored_item_and_a_clash_of_ids_is_re
     let fields = without_defaults.as_object_mut().unwrap();
     fields.remove("isIngredient");
     fields.remove("isTaxed");
+    fields.remove("saleKind");
     assert_eq!(
         f.post(ITEMS, &owner, &without_defaults).await.status,
         StatusCode::OK
@@ -827,6 +944,8 @@ async fn a_repeat_of_createitem_answers_the_stored_item_and_a_clash_of_ids_is_re
         ("price", json!(1)),
         ("unavailableOutletIds", json!([id(1)])),
         ("isTaxed", json!(false)),
+        ("saleKind", json!("open_price")),
+        ("costAmount", json!("2800")),
     ] {
         let mut other = tea.clone();
         other[key] = value;
@@ -990,6 +1109,12 @@ async fn listitems_filters_searches_sorts_and_pages() {
     // The barcode filter is exact, and the others combine.
     assert_eq!(listed(&list("?barcode=8991111111111").await), ["Iced Tea"]);
     assert!(listed(&list("?barcode=899111").await).is_empty());
+    assert_error(
+        &list("?barcode=%00").await,
+        StatusCode::BAD_REQUEST,
+        "E-100008",
+        "barcode",
+    );
     assert_eq!(
         listed(&list(&format!("?categoryId={}", id(102))).await),
         ["Bread", "Tea cake"]
@@ -1158,4 +1283,29 @@ async fn the_catalogue_operations_check_permission_scope_and_the_subscription() 
     assert_eq!(f.count("audit_event").await, audit);
     assert_eq!(f.count("category").await, 2);
     assert_eq!(f.count("item").await, 2);
+}
+
+#[tokio::test]
+async fn a_name_sorts_without_regard_to_case_where_the_database_compares_by_code_point() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    // How a database of the locale `C.UTF-8` compares, which the test server does not use.
+    for table in ["item", "category"] {
+        f.run(&format!(
+            "alter table {table} alter column name type display_name collate pg_c_utf8"
+        ))
+        .await;
+    }
+    for (number, name) in [(1, "Zuppa"), (2, "ayam geprek"), (3, "Air mineral")] {
+        add_item(&f, &owner, &item(200 + number, name)).await;
+        add_category(&f, &owner, 100 + number, name).await;
+    }
+    let sorted = ["Air mineral", "ayam geprek", "Zuppa"];
+    for path in [ITEMS, CATEGORIES, "/categories?sort=name"] {
+        assert_eq!(names(&f.get(path, &owner).await), sorted, "{path}");
+    }
+    let second = f.get("/items?pageSize=1&page=2", &owner).await;
+    assert_eq!(names(&second), ["ayam geprek"]);
+    let reversed = f.get("/items?sort=-name", &owner).await;
+    assert_eq!(names(&reversed), ["Zuppa", "ayam geprek", "Air mineral"]);
 }

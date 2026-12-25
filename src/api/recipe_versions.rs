@@ -19,14 +19,14 @@ use super::{
     envelope::{Meta, array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, IdConflictRefused, Internal, InvalidQueryRequest,
-        NotSignedIn, PayloadTooLarge, PermissionRefused, TenantSettingWriteRefused, database_error,
+        NotSignedIn, PayloadTooLarge, PermissionRefused, StaffTenantWriteRefused, database_error,
         invalid_field, response_examples,
     },
     fields::{body_uuid, path_uuid},
     items::{ItemMissing, ingredients_among, is_sellable},
     json::ApiJson,
     paging::{Paging, SortBy},
-    principal::Principal,
+    principal::{Principal, StaffPrincipal},
     quantity::{self, IngredientQuantity, capped_quantities_schema, quantities_schema},
     query::ApiQuery,
     read_only::ensure_writable,
@@ -34,11 +34,12 @@ use super::{
     sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide},
 };
 use crate::{
-    audit::{self, Actor},
+    audit,
     db::{
         Database, TenantTx,
         entity::{item, recipe_line, recipe_version},
     },
+    identity::Person,
     permission::Permission,
 };
 
@@ -196,7 +197,7 @@ impl RecipeVersion {
 }
 
 /// The lines of each version, in ascending order of ingredient.
-async fn lines_of(
+pub(super) async fn lines_of(
     tx: &TenantTx,
     version_ids: Vec<Uuid>,
 ) -> Result<HashMap<Uuid, Vec<(Uuid, i64)>>, ApiError> {
@@ -309,8 +310,11 @@ pub(super) async fn list_recipe_versions(
     operation_id = "createRecipeVersion",
     tag = super::CATALOGUE_TAG,
     summary = "Create a recipe version for an item",
-    description = "Creates the next recipe version of the item with the `id` the client made, and makes it the recipe that new sales use, in one step. This is how a recipe is changed: a version is never edited. The version number is one above the last, and `validFrom` is the server time. It needs `recipes.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a recipe applies in every outlet. An empty `lines` is allowed and means the item has no recipe, which is how a recipe is removed. A quantity of zero or below answers 400 `E-210017` on its field, an ingredient named twice answers 400 `E-210014` on the second one, and an `ingredientId` that names no item, or an item that is not an ingredient, answers 400 `E-210007` on its field. The item may be archived. An unknown item answers 404 `E-210009`. The item reaches the tills again at their next pull when it is on sale, because the recipe it points at changed. A repeat of the same `id` with the same lines on the same item answers 200 with the stored version and makes no new one, and the same `id` with other lines or another item answers 409 `E-100009`. The write is recorded as `recipe_version.create`.",
-    params(("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")),
+    description = "Creates the next recipe version of the item with the `id` the client made, and makes it the recipe that new sales use, in one step. This is how a recipe is changed: a version is never edited. The version number is one above the last, and `validFrom` is the server time. It needs `recipes.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a recipe applies in every outlet. A cashier device calls it for its staff member. An empty `lines` is allowed and means the item has no recipe, which is how a recipe is removed. A quantity of zero or below answers 400 `E-210017` on its field, an ingredient named twice answers 400 `E-210014` on the second one, and an `ingredientId` that names no item, or an item that is not an ingredient, answers 400 `E-210007` on its field. The item may be archived. An unknown item answers 404 `E-210009`. A sale of an item with a recipe takes its ingredients out of stock and not the item itself, also when `isStocked` is true. A recipe of an ingredient is stored, but a sale of an item that uses the ingredient does not read it. The item reaches the tills again at their next pull when it is on sale, because the recipe it points at changed, and the desktop cashier gets the new lines with it. A repeat of the same `id` with the same lines on the same item answers 200 with the stored version and makes no new one, and the same `id` with other lines or another item answers 409 `E-100009`. The write is recorded as `recipe_version.create`.",
+    params(
+        ("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"),
+        StaffPrincipal,
+    ),
     request_body(
         content = RecipeVersionCreate,
         description = "The new version.",
@@ -319,13 +323,13 @@ pub(super) async fn list_recipe_versions(
             "lines": [quantity::example()],
         }),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = CREATED, description = "The version is created and is now the recipe of the item.", body = RecipeVersionBody),
         (status = OK, description = "The `id` and the lines repeat an earlier create, so the stored version is returned and nothing changed.", body = RecipeVersionBody),
         (status = BAD_REQUEST, response = inline(CreateRecipeVersionInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffTenantWriteRefused)),
         (status = NOT_FOUND, response = inline(ItemMissing)),
         (status = CONFLICT, response = inline(IdConflictRefused)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -334,7 +338,7 @@ pub(super) async fn list_recipe_versions(
     ),
 )]
 pub(super) async fn create_recipe_version(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(item_id): Path<String>,
     body: Result<ApiJson<RecipeVersionCreate>, Response>,
@@ -344,14 +348,13 @@ pub(super) async fn create_recipe_version(
     let item_id = path_uuid(&item_id, "itemId")?;
     let id = body_uuid(&body.id, "id")?;
     let lines_as_sent = lines_field(&body.lines)?;
-    principal.require_all_outlets()?;
     // In ascending order, so the same set is one value for the hash, the audit and the response.
     let mut lines = lines_as_sent.clone();
     lines.sort();
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_tenant_write(&database, Permission::RecipesManage)
+        .await?;
     ensure_writable(&tx).await?;
     // The item lock serialises the writers of one item, so the next number is free.
     create::find_locked::<item::Entity>(&tx, item_id, true, ApiError::ItemNotFound).await?;
@@ -362,7 +365,7 @@ pub(super) async fn create_recipe_version(
         match create::find::<recipe_version::Entity>(&tx, id, &hash).await? {
             Some(stored) => (StatusCode::OK, stored, lines_of_version(&tx, id).await?),
             None => {
-                insert_version(&tx, &principal, item_id, id, &lines_as_sent, &lines, &hash).await?
+                insert_version(&tx, &person, item_id, id, &lines_as_sent, &lines, &hash).await?
             }
         };
     tx.commit().await.map_err(database_error)?;
@@ -392,7 +395,7 @@ async fn lines_of_version(tx: &TenantTx, id: Uuid) -> Result<Vec<(Uuid, i64)>, A
 // order of ingredient.
 async fn insert_version(
     tx: &TenantTx,
-    principal: &Principal,
+    person: &Person,
     item_id: Uuid,
     id: Uuid,
     lines_as_sent: &[(Uuid, i64)],
@@ -439,7 +442,7 @@ async fn insert_version(
             .map_err(database_error)?;
             audit::record(
                 tx,
-                Actor::Staff(principal.session.staff_id),
+                person.actor(),
                 "recipe_version.create",
                 "recipe_version",
                 id,

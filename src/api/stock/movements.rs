@@ -1,34 +1,70 @@
 // `listStockMovements` (`docs/contract/stock.md`, "Operations"): the ledger of an outlet, which is
 // also the waste log. It is a cursor list, because the ledger only grows.
 
+use std::collections::HashMap;
+
 use axum::{
     Json,
     extract::{Path, State},
     response::Response,
 };
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, prelude::Uuid};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect, prelude::Uuid};
 use serde::Deserialize;
 use utoipa::IntoParams;
 
 use super::{
-    Costs, StockMovementListBody, StockMovementType, StockReadRefused, StockReason, ledger,
-    movement_of,
+    Costs, SoldNames, StockMovementListBody, StockMovementType, StockReadRefused, StockReason,
+    ledger, movement_of,
 };
 use crate::{
     api::{
         business_dates::filter_range,
         cursor::{Cursor, CursorPaging, order_of},
         error::{
-            DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest, NotSignedIn, database_error,
+            ApiError, DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest, NotSignedIn,
+            database_error,
         },
         fields::{path_uuid, uuid_param},
         outlets::{OutletMissing, find_in_scope},
         principal::Principal,
         query::ApiQuery,
     },
-    db::{Database, TenantTx, entity::stock_movement},
+    db::{
+        Database, TenantTx,
+        entity::{sale_line, stock_movement},
+    },
     permission::Permission,
 };
+
+// One query for the page. A sale id and a line id only name a line together, so a line that shares
+// one of the two is read and never looked up.
+async fn sold_names(tx: &TenantTx, rows: &[stock_movement::Model]) -> Result<SoldNames, ApiError> {
+    let (sale_ids, line_ids): (Vec<Uuid>, Vec<Uuid>) = rows
+        .iter()
+        .filter_map(|row| row.sale_id.zip(row.sale_line_id))
+        .unzip();
+    if line_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let lines: Vec<(Uuid, Uuid, String)> = sale_line::Entity::find()
+        .select_only()
+        .columns([
+            sale_line::Column::SaleId,
+            sale_line::Column::Id,
+            sale_line::Column::ItemName,
+        ])
+        .filter(sale_line::Column::TenantId.eq(tx.tenant_id()))
+        .filter(sale_line::Column::SaleId.is_in(sale_ids))
+        .filter(sale_line::Column::Id.is_in(line_ids))
+        .into_tuple()
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    Ok(lines
+        .into_iter()
+        .map(|(sale_id, id, name)| ((sale_id, id), name))
+        .collect())
+}
 
 /// Query of `listStockMovements`.
 #[derive(Deserialize, IntoParams)]
@@ -68,7 +104,7 @@ pub(in crate::api) struct StockMovementListQuery {
     operation_id = "listStockMovements",
     tag = crate::api::STOCK_TAG,
     summary = "List the stock ledger of an outlet",
-    description = "Returns one page of the ledger of the outlet, which holds every change of every stock level and is never edited. It needs `stock.view`, and the outlet must be one the user works in. This is also the waste log: filter `type` `waste`, and a `reason` if wanted. The filters combine with and. An `itemId` that no item has lists nothing, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort`, `type` or `reason` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so movements with the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A page read oldest first can miss a movement that a slower write commits later with an earlier time, so read the newest first when following the ledger. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether movements follow, and `meta.nextCursor` is the `cursor` of the next page. The cost fields of a movement are null without `costs.view`. It works when the tenant is `read_only`.",
+    description = "Returns one page of the ledger of the outlet, which holds every change of every stock level and is never edited. It needs `stock.view`, and the outlet must be one the user works in. This is also the waste log: filter `type` `waste`, and a `reason` if wanted. The filters combine with and. An `itemId` that no item has lists nothing, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort`, `type` or `reason` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so movements with the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A movement from a cashier device has the time it happened there, so a till that was offline adds movements days back. A client that keeps a copy reads the last days again, whatever the order. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether movements follow, and `meta.nextCursor` is the `cursor` of the next page. The cost fields of a movement are null without `costs.view`. It works when the tenant is `read_only`.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         StockMovementListQuery,
@@ -113,6 +149,7 @@ pub(in crate::api) async fn list_stock_movements(
     let select = filter_range(
         select,
         stock_movement::Column::BusinessDate,
+        stock_movement::Column::OccurredAt,
         query.business_date_from.as_deref(),
         query.business_date_to.as_deref(),
     )?;
@@ -131,10 +168,11 @@ pub(in crate::api) async fn list_stock_movements(
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.occurred_at, row.id));
     let item_ids: Vec<Uuid> = rows.iter().map(|row| row.item_id).collect();
     let items = ledger::items(&tx, &item_ids).await?;
+    let sold = sold_names(&tx, &rows).await?;
     tx.commit().await.map_err(database_error)?;
     let movements = rows
         .iter()
-        .map(|row| movement_of(row, &items, costs))
+        .map(|row| movement_of(row, &items, &sold, costs))
         .collect::<Result<_, _>>()?;
     Ok(Json(StockMovementListBody::new(movements, meta)))
 }

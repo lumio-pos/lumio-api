@@ -107,6 +107,20 @@ pub fn op(epoch: &str, sequence: i64, number: u32) -> Value {
 }
 
 impl Fixture {
+    // Gives the till the quarantined operations that leave 1 byte of the 64 MiB a tenant has.
+    pub async fn fill_quarantine(&mut self, till: &Till) {
+        self.run(&format!(
+            "insert into sync_quarantine
+                 (tenant_id, device_id, created_epoch, sequence, op_id, code, operation,
+                  stored_bytes)
+             select tenant_id, id, 'seeded', n, gen_random_uuid(), 'E-200003', '{{}}',
+                    1048576 - (n = 1)::int
+             from device, generate_series(1, 64) n where id = '{}'",
+            till.device.device
+        ))
+        .await;
+    }
+
     pub async fn push_with(&self, access: &str, app: Option<&str>, body: &Value) -> Reply {
         send(&self.app, sync_post(PUSH, access, app, body.to_string())).await
     }
@@ -282,6 +296,75 @@ impl Ctx {
     pub fn sale(&self, sequence: i64, payload: Value) -> Value {
         envelope(self, sequence, "sale.create", "saleCreate", payload)
     }
+
+    pub fn refund(&self, sequence: i64, payload: Value) -> Value {
+        envelope(self, sequence, "refund.create", "refundCreate", payload)
+    }
+}
+
+// One till with the context of its operations and the sequence of the next one.
+pub struct Counter {
+    pub till: Till,
+    pub ctx: Ctx,
+    pub next: i64,
+}
+
+pub fn shift_path(n: u32) -> String {
+    format!("/shifts/{}", id(1000 + n))
+}
+
+// The refund `n` of the sale `sale` that a till made on the first shift, with the id
+// `id(8000 + n)`. Each line is (line id number, quantity, amount).
+pub fn pushed_refund(
+    ctx: &Ctx,
+    n: u32,
+    sale: u32,
+    lines: &[(u32, i32, i64)],
+    tender: &str,
+    kind: &str,
+) -> Value {
+    json!({
+        "id": id(8000 + n),
+        "saleId": id(4000 + sale),
+        "shiftId": id(1001),
+        "staffId": ctx.staff,
+        "refundedAt": ctx.at,
+        "reason": "customer_returned",
+        "note": null,
+        "tenderId": tender,
+        "kind": kind,
+        "referenceNumber": null,
+        "lines": lines
+            .iter()
+            .map(|(line, quantity, amount)| json!({
+                "saleLineId": id(*line),
+                "quantity": quantity,
+                "amount": amount,
+                "stockAction": "return_to_stock",
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+// The refund `n` as `createRefund` takes it, with the id `id(8000 + n)`. Each line is (line id
+// number, quantity, stock action).
+pub fn refund_body(n: u32, lines: &[(u32, i32, &str)], tender: &str, shift: Option<u32>) -> Value {
+    json!({
+        "id": id(8000 + n),
+        "reason": "customer_returned",
+        "note": null,
+        "lines": lines
+            .iter()
+            .map(|(line, quantity, action)| json!({
+                "saleLineId": id(*line),
+                "quantity": quantity,
+                "stockAction": action,
+            }))
+            .collect::<Vec<_>>(),
+        "tenderId": tender,
+        "referenceNumber": null,
+        "shiftId": shift.map(|n| id(1000 + n)),
+    })
 }
 
 // The payload with the values at the JSON pointers replaced.
@@ -294,11 +377,15 @@ pub fn changed(mut payload: Value, changes: &[(&str, Value)]) -> Value {
     payload
 }
 
-// The ids of a cash tender, which every tenant has, and of a QRIS tender made for the test.
+// The id of the cash tender, which every tenant has.
+pub async fn cash_id(f: &mut Fixture) -> String {
+    f.scalar("select id::text from tender where kind = 'cash'")
+        .await
+}
+
+// The ids of the cash tender and of a QRIS tender made for the test.
 pub async fn cash_and_qris(f: &mut Fixture) -> (String, String) {
-    let cash: String = f
-        .scalar("select id::text from tender where kind = 'cash'")
-        .await;
+    let cash = cash_id(f).await;
     let qris: String = f
         .scalar(
             "insert into tender (tenant_id, kind, name)
@@ -306,6 +393,16 @@ pub async fn cash_and_qris(f: &mut Fixture) -> (String, String) {
         )
         .await;
     (cash, qris)
+}
+
+// Makes the tender accepted at the first outlet.
+pub async fn accept_tender(f: &mut Fixture, tender: &str) {
+    f.run(&format!(
+        "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
+         select tenant_id, id, '{tender}', 5 from outlet where id = '{}'",
+        id(1)
+    ))
+    .await;
 }
 
 // A clean bill of sale `n` on shift `shift`: two large coffees at 20000 with a Large of 2000 each,
@@ -444,4 +541,47 @@ pub fn free_line(
         "netAmount": 0,
         "totalAmount": 0,
     })
+}
+
+// A line of the item with no tax and no discount, at the price.
+pub fn plain_line(line_id: u32, position: i32, item: u32, quantity: i64, price: i64) -> Value {
+    let amount = json!(price * quantity);
+    changed(
+        free_line(line_id, position, item, quantity, None, &[]),
+        &[
+            ("/listUnitPrice", json!(price)),
+            ("/lineAmount", amount.clone()),
+            ("/netAmount", amount.clone()),
+            ("/totalAmount", amount),
+        ],
+    )
+}
+
+// The two lines of a service in the sale `n`: the amount that the shop only hands on, with the id
+// `id(5000 + n)`, and the fee, with the id `id(5500 + n)`.
+pub fn service_lines(n: u32, item: u32, quantity: i64, amount: i64, fee: i64) -> Vec<Value> {
+    let mut passed_on = plain_line(5000 + n, 1, item, quantity, amount);
+    passed_on["isPassThrough"] = json!(true);
+    vec![passed_on, plain_line(5500 + n, 2, item, quantity, fee)]
+}
+
+// The sale `n` of plain lines on the first shift, paid with one payment of the tender.
+pub fn paid_sale(ctx: &Ctx, n: u32, lines: Vec<Value>, tender: &str, kind: &str) -> Value {
+    let total: i64 = lines
+        .iter()
+        .map(|line| line["totalAmount"].as_i64().unwrap())
+        .sum();
+    let mut sale = free_sale(ctx, n, lines);
+    sale["itemsAmount"] = json!(total);
+    sale["totalAmount"] = json!(total);
+    sale["tenders"] = json!([{
+        "id": id(6000 + n),
+        "tenderId": tender,
+        "kind": kind,
+        "name": kind,
+        "amount": total,
+        "tenderedAmount": null,
+        "referenceNumber": null,
+    }]);
+    sale
 }

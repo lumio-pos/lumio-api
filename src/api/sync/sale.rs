@@ -33,9 +33,11 @@ use super::{
 use crate::{
     api::{
         decimal::{self, PERCENT, RATE},
-        discounts::{DiscountKind, DiscountScope},
+        discounts::DiscountScope,
         envelope::capped_array_result,
+        items, modifier_groups,
         quantity::{self, IngredientQuantity, capped_quantities_schema},
+        refunds::amounts::{LineFacts, line_taxes},
         reports::rollup,
         sales::SaleFlag,
         shifts::ShiftStatus,
@@ -57,7 +59,11 @@ const TEXT_STORE_MAX: usize = 1000;
 // `TEXT_STORE_MAX` of four-byte characters would fail the insert. The till makes a short code.
 const RECEIPT_NUMBER_MAX: usize = 64;
 const LINES_MAX: usize = 200;
-const MODIFIERS_MAX: usize = 20;
+// The most an item of the catalogue lets a line pick. The body limit of a push bounds the sale as
+// a whole.
+const MODIFIERS_MAX: usize = items::GROUPS_MAX * modifier_groups::OPTIONS_MAX;
+// The description of `modifiers` names the number.
+const _: () = assert!(MODIFIERS_MAX == 1000);
 const DELTAS_MAX: usize = 20;
 const DISCOUNTS_MAX: usize = 5;
 const TAXES_MAX: usize = 4;
@@ -65,7 +71,7 @@ const TENDERS_MAX: usize = 5;
 
 /// Who chose a discount of a sale.
 ///
-/// - `preset`: a discount a manager created and the cashier picked.
+/// - `preset`: a discount a manager created, which the cashier picked or the till gave by itself.
 /// - `manual`: a discount typed by staff whose role has the permission to give one. A staff member whose role lacks it flags the sale `staff_lacked_permission`.
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -73,6 +79,18 @@ const TENDERS_MAX: usize = 5;
 pub(in crate::api) enum DiscountOrigin {
     Preset,
     Manual,
+}
+
+/// How a discount of a sale was worked out. The free units of a `buy_get` discount are an `amount`.
+///
+/// - `percent`: a percent of the base.
+/// - `amount`: rupiah.
+#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(examples("percent"))]
+pub(in crate::api) enum SaleDiscountKind {
+    Percent,
+    Amount,
 }
 
 /// What a tax of a sale is.
@@ -110,14 +128,14 @@ pub(in crate::api) struct SaleCreatePayload {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20")
     )]
     staff_id: String,
-    /// The till clock when the sale was paid, in UTC. The server works out the business date from it. A time more than 5 minutes after the server received the sale, or more than 7 days before, flags the sale `clock_out_of_range`.
+    /// The till clock when the sale was paid, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation. The server works out the business date from it. A time more than 5 minutes after the server received the sale, or more than 7 days before, flags the sale `clock_out_of_range`.
     #[schema(format = DateTime, examples("2026-12-20T10:15:00.000Z"))]
     sold_at: String,
     /// The short daily order number, such as `A-017`. The till sends 1 to 16 characters, and up to 1000 characters are kept as sent. It is for display and is not unique.
     #[schema(max_length = 1000, examples("A-017"))]
     order_number: String,
-    /// The receipt number, made of the till code and a counter of the till. The till sends 1 to 32 characters, and up to 64 characters are kept as sent. A number that another sale of the same till has flags the sale `receipt_number_reused`.
-    #[schema(max_length = 64, examples("A01-000412"))]
+    /// The receipt number, made of the `deviceLetter` of the till and a counter of the till that a new enrolment does not restart. The till sends 1 to 32 characters, and up to 64 characters are kept as sent. A number that another sale of the same till has flags the sale `receipt_number_reused`.
+    #[schema(max_length = 64, examples("A-000412"))]
     receipt_number: String,
     /// Free text for the whole order. The till sends up to 500 characters, and up to 1000 characters are kept as sent. Null or absent when there is none.
     #[schema(max_length = 1000, examples("No ice"))]
@@ -185,7 +203,7 @@ pub(in crate::api) struct SaleLine {
     /// Units sold, a whole number from 1. A number below 1 is kept as sent and flags the sale `totals_mismatch`.
     #[schema(format = Int32, examples(2))]
     quantity: i32,
-    /// The catalogue price of one unit at the time of sale, in rupiah, from -10000000000000 to 10000000000000.
+    /// The price of one unit at the time of sale, in rupiah: the catalogue price, or the typed price of an `open_price` item or typed fee of a service. On a line with `isPassThrough` true, the amount the customer named. From -10000000000000 to 10000000000000.
     #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(20_000))]
     list_unit_price: i64,
     #[schema(schema_with = modifiers_schema)]
@@ -196,8 +214,8 @@ pub(in crate::api) struct SaleLine {
     /// The tax rate that applied to the line, as a decimal text in percent with up to 2 whole digits and up to 2 decimals. Null or absent when the item carried no tax at the time of sale, and then the line has no tax.
     #[schema(pattern = "^[0-9]{1,2}(\\.[0-9]{1,2})?$", examples("10"))]
     tax_rate_percent: Option<String>,
-    /// The line before discounts: the list price plus the price changes of the modifiers, times the quantity, in rupiah, from -10000000000000 to 10000000000000. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.
-    #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(42_000))]
+    /// The line before discounts: the list price plus the price changes of the modifiers, taken as 0 when that sum is below 0, times the quantity, in rupiah, from -10000000000000 to 10000000000000. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.
+    #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(44_000))]
     line_amount: i64,
     #[schema(schema_with = discounts_schema)]
     discounts: Vec<SaleLineDiscount>,
@@ -207,6 +225,9 @@ pub(in crate::api) struct SaleLine {
     /// What the line was charged, in rupiah, from -10000000000000 to 10000000000000: the net amount, plus the share of the tax when `isTaxInclusive` is false and the line has a tax rate. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.
     #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(44_000))]
     total_amount: i64,
+    /// True for money that the shop only hands on, such as the amount of a top-up. Such a line has no tax rate and no discount, or the sale is flagged `totals_mismatch`. The sales reports show its money apart. Null or absent means false.
+    #[schema(examples(false))]
+    is_pass_through: Option<bool>,
 }
 
 /// A modifier option chosen on a line, as the till held it.
@@ -259,7 +280,7 @@ pub(in crate::api) struct SaleLineDiscount {
     #[schema(max_length = 1000, examples("Member 5%"))]
     pub(in crate::api) name: String,
     #[schema(inline)]
-    pub(in crate::api) kind: DiscountKind,
+    pub(in crate::api) kind: SaleDiscountKind,
     #[schema(inline)]
     pub(in crate::api) scope: DiscountScope,
     #[schema(inline)]
@@ -267,8 +288,8 @@ pub(in crate::api) struct SaleLineDiscount {
     /// The percent when `kind` is `percent`, as a decimal text with up to 3 whole digits and up to 2 decimals. Null or absent otherwise.
     #[schema(pattern = "^[0-9]{1,3}(\\.[0-9]{1,2})?$", examples("5"))]
     pub(in crate::api) percent: Option<String>,
-    /// The rupiah that this line carries of the discount, from -10000000000000 to 10000000000000. A discount has no ceiling. A negative value is kept as sent and flags the sale `totals_mismatch`.
-    #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(2_000))]
+    /// The rupiah that this line carries of the discount, from -10000000000000 to 10000000000000. It is what the discount really takes off, never more than what is left of the line: a voucher of 10000 on a line of 8000 sends 8000. A negative value is kept as sent and flags the sale `totals_mismatch`.
+    #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(4_000))]
     pub(in crate::api) amount: i64,
     /// The reason the cashier gave. The till sends up to 200 characters, and up to 1000 characters are kept as sent. Null or absent when there is none.
     #[schema(max_length = 1000, examples("Loyal customer"))]
@@ -348,13 +369,31 @@ fn lines_schema() -> Schema {
             "recipeVersionId": null,
             "quantity": 2,
             "listUnitPrice": 20_000,
-            "modifiers": [],
+            "modifiers": [{
+                "modifierId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31",
+                "modifierGroupId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f41",
+                "name": "Large",
+                "priceDelta": 2_000,
+                "ingredientDeltas": [],
+            }],
             "note": null,
             "taxRatePercent": "10",
-            "lineAmount": 40_000,
-            "discounts": [],
+            "lineAmount": 44_000,
+            "discounts": [{
+                "applicationId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9c01",
+                "discountId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
+                "name": "Member",
+                "kind": "amount",
+                "scope": "line",
+                "origin": "preset",
+                "percent": null,
+                "amount": 4_000,
+                "reason": null,
+                "beneficiaryStaffId": null,
+            }],
             "netAmount": 40_000,
             "totalAmount": 44_000,
+            "isPassThrough": false,
         }])])
         .into()
 }
@@ -393,7 +432,7 @@ pub(in crate::api) fn tenders_schema() -> Schema {
 pub(in crate::api) fn modifiers_schema() -> Schema {
     capped_array_result(
         "SaleLineModifier",
-        "The modifier options chosen on the line, 0 to 20.",
+        "The modifier options chosen on the line, 0 to 1000.",
         json!([{
             "modifierId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31",
             "modifierGroupId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f41",
@@ -412,12 +451,12 @@ pub(in crate::api) fn discounts_schema() -> Schema {
         json!([{
             "applicationId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9c01",
             "discountId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
-            "name": "Member 5%",
-            "kind": "percent",
+            "name": "Member",
+            "kind": "amount",
             "scope": "line",
             "origin": "preset",
-            "percent": "5",
-            "amount": 2_000,
+            "percent": null,
+            "amount": 4_000,
             "reason": null,
             "beneficiaryStaffId": null,
         }]),
@@ -449,8 +488,11 @@ pub(super) struct SaleCreate {
     tax_amount: i64,
     total_amount: i64,
     change_amount: i64,
-    lines: Vec<Value>,
-    // What stock reads of each line, in the order of `lines`.
+    // Each row with the id of its line.
+    lines: Vec<(Uuid, Value)>,
+    // What the split of the tax reads of each line.
+    facts: Vec<LineFacts>,
+    // What stock reads of the lines that sell something.
     sold_lines: Vec<SoldLine>,
     modifiers: Vec<Value>,
     discounts: Vec<Value>,
@@ -500,7 +542,12 @@ fn units(reader: &Reader, text: &str, format: decimal::Format, path: &str) -> Re
 }
 
 // An array that is past its cap is refused under the name of the array.
-fn within<T>(reader: &Reader, items: &[T], max: usize, path: &str) -> Result<(), Refusal> {
+pub(super) fn within<T>(
+    reader: &Reader,
+    items: &[T],
+    max: usize,
+    path: &str,
+) -> Result<(), Refusal> {
     if items.len() > max {
         Err(reader.refuse(Some(path)))
     } else {
@@ -550,6 +597,7 @@ impl SaleCreatePayload {
             total_amount: capped(&reader, payload.total_amount, "totalAmount")?,
             change_amount: capped(&reader, payload.change_amount, "changeAmount")?,
             lines: Vec::new(),
+            facts: Vec::new(),
             sold_lines: Vec::new(),
             modifiers: Vec::new(),
             discounts: Vec::new(),
@@ -612,9 +660,11 @@ impl SaleCreatePayload {
                     && line.net_amount >= 0
                     && line.total_amount >= 0
                     && line.discounts.iter().all(|discount| discount.amount >= 0)
-                    && wide(line.line_amount) == price * wide(line.quantity)
+                    && wide(line.line_amount) == price.max(0) * wide(line.quantity)
                     && wide(line.net_amount) == wide(line.line_amount) - line_discounts
-                    && total_ok,
+                    && total_ok
+                    && (line.is_pass_through != Some(true)
+                        || (line.tax_rate_percent.is_none() && line_discounts == 0)),
             );
             items += wide(line.line_amount);
             discounts += line_discounts;
@@ -713,16 +763,29 @@ impl SaleCreate {
             self.manual_discount |= manual;
             self.discounts.push(row);
         }
+        let is_pass_through = line.is_pass_through.unwrap_or(false);
         self.item_ids.push(item_id.to_string());
-        self.sold_lines.push(SoldLine {
+        // Money that is only handed on moves no stock and has no cost: its item is the one of the
+        // fee line.
+        if !is_pass_through {
+            self.sold_lines.push(SoldLine {
+                id,
+                position: line.position,
+                item_id,
+                quantity: line.quantity,
+                recipe_version_id,
+                deltas,
+            });
+        }
+        self.facts.push(LineFacts {
             id,
             position: line.position,
-            item_id,
             quantity: line.quantity,
-            recipe_version_id,
-            deltas,
+            is_taxed: tax_rate_bp.is_some(),
+            net_amount,
+            total_amount,
         });
-        self.lines.push(json!({
+        let row = json!({
             "id": id.to_string(),
             "position": line.position,
             "item_id": item_id.to_string(),
@@ -736,7 +799,9 @@ impl SaleCreate {
             "line_amount": line_amount,
             "net_amount": net_amount,
             "total_amount": total_amount,
-        }));
+            "is_pass_through": is_pass_through,
+        });
+        self.lines.push((id, row));
         Ok(())
     }
 
@@ -962,15 +1027,15 @@ async fn insert_rows(tx: &TenantTx, sql: &str, sale_id: Uuid, rows: &[Value]) ->
 const INSERT_LINES: &str = "insert into sale_line
          (tenant_id, sale_id, id, position, item_id, item_name, barcode, recipe_version_id,
           quantity, list_unit_price, note, tax_rate_bp, line_amount, net_amount, total_amount,
-          cost_e4)
+          is_pass_through, cost_e4)
      select $1::uuid, $2::uuid, r.id, r.position, r.item_id, r.item_name, r.barcode,
             r.recipe_version_id, r.quantity, r.list_unit_price, r.note, r.tax_rate_bp,
-            r.line_amount, r.net_amount, r.total_amount, r.cost_e4
+            r.line_amount, r.net_amount, r.total_amount, r.is_pass_through, r.cost_e4
      from jsonb_to_recordset($3::text::jsonb)
           as r (id uuid, position integer, item_id uuid, item_name text, barcode text,
                 recipe_version_id uuid, quantity integer, list_unit_price bigint, note text,
                 tax_rate_bp smallint, line_amount bigint, net_amount bigint, total_amount bigint,
-                cost_e4 bigint)";
+                is_pass_through boolean, cost_e4 bigint)";
 
 const INSERT_MODIFIERS: &str = "insert into sale_line_modifier
          (tenant_id, sale_id, sale_line_id, ordinal, modifier_id, modifier_group_id, name,
@@ -1008,10 +1073,10 @@ const INSERT_TENDERS: &str = "insert into sale_tender
           as r (id uuid, position smallint, tender_id uuid, kind text, name text,
                 amount bigint, tendered_amount bigint, reference_number text)";
 
-// The shift a sale names, as far as the sale needs it.
-struct ShiftRow {
-    closed: bool,
-    opened_by: Uuid,
+// The shift a sale or a refund names, as far as they need it.
+pub(super) struct ShiftRow {
+    pub(super) closed: bool,
+    pub(super) opened_by: Uuid,
 }
 
 // What the sale names that the tenant may not hold, and whether the sale is held already.
@@ -1062,9 +1127,12 @@ pub(super) async fn apply(
         raised.flag_for(SaleFlag::TotalsMismatch, FlagReason::StockOutOfRange);
         save_flags(tx, sale.id, &raised).await?;
     }
+    // The tax inside a price is stored on the sale only, so it is split by the rule that a refund
+    // uses, and a sale and its refunds agree.
+    let taxes = line_taxes(&sale.facts, sale.is_tax_inclusive, sale.tax_amount);
     // After the movement budget and the stock, so a sale that is deferred counts nowhere, and
     // inside the savepoint of the operation, so a sale that is refused later takes it back.
-    rollup::add_sale(tx, outlet_id, sale.id).await?;
+    rollup::add_sale(tx, outlet_id, sale.id, &sale.facts, taxes).await?;
     if let Some(shift) = &shift {
         add_cash(tx, sale, shift.closed).await?;
     }
@@ -1092,7 +1160,7 @@ pub(super) async fn apply(
     })
 }
 
-async fn read_shift(tx: &TenantTx, shift_id: Uuid) -> Result<Option<ShiftRow>, DbErr> {
+pub(super) async fn read_shift(tx: &TenantTx, shift_id: Uuid) -> Result<Option<ShiftRow>, DbErr> {
     tx.query_one_raw(statement(
         "select status, device_id from shift
          where tenant_id = $1 and id = $2 for no key update",
@@ -1274,14 +1342,12 @@ async fn save_flags(tx: &TenantTx, sale_id: Uuid, raised: &Raised) -> Result<(),
 }
 
 async fn insert_parts(tx: &TenantTx, sale: &SaleCreate, stock: &Plan) -> Result<(), DbErr> {
-    // The rows of the lines and the sold lines are in one order, so a row finds its cost beside it.
     let lines: Vec<Value> = sale
         .lines
         .iter()
-        .zip(&sale.sold_lines)
-        .map(|(row, sold)| {
+        .map(|(id, row)| {
             let mut row = row.clone();
-            row["cost_e4"] = json!(stock.line_cost(sold.id));
+            row["cost_e4"] = json!(stock.line_cost(*id));
             row
         })
         .collect();
@@ -1506,6 +1572,47 @@ mod tests {
         )
     }
 
+    // A top-up of 100000 with a fee of 2500, paid with 105000 in cash.
+    fn service() -> Value {
+        let line = |n: u32, amount: i64| {
+            let mut line = changed(
+                sale()["lines"][0].clone(),
+                &[
+                    (
+                        "/id",
+                        json!(format!("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b{n:02}")),
+                    ),
+                    ("/position", json!(n)),
+                    ("/quantity", json!(1)),
+                    ("/listUnitPrice", json!(amount)),
+                    ("/modifiers", json!([])),
+                    ("/taxRatePercent", json!(null)),
+                    ("/lineAmount", json!(amount)),
+                    ("/discounts", json!([])),
+                    ("/netAmount", json!(amount)),
+                    ("/totalAmount", json!(amount)),
+                ],
+            );
+            line["isPassThrough"] = json!(n == 1);
+            line
+        };
+        let mut payload = sale();
+        payload["lines"] = json!([line(1, 100_000), line(2, 2_500)]);
+        changed(
+            payload,
+            &[
+                ("/taxes", json!([])),
+                ("/itemsAmount", json!(102_500)),
+                ("/discountAmount", json!(0)),
+                ("/taxAmount", json!(0)),
+                ("/totalAmount", json!(102_500)),
+                ("/tenders/0/amount", json!(102_500)),
+                ("/tenders/0/tenderedAmount", json!(105_000)),
+                ("/changeAmount", json!(2_500)),
+            ],
+        )
+    }
+
     // A bill discounted to zero: no tender, no tax.
     fn free() -> Value {
         changed(
@@ -1556,6 +1663,32 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_price_below_0_counts_as_0() {
+        // An option that takes 5000 off a drink of 4000.
+        let free = changed(
+            sale(),
+            &[
+                ("/lines/0/listUnitPrice", json!(4_000)),
+                ("/lines/0/modifiers/0/priceDelta", json!(-5_000)),
+                ("/lines/0/lineAmount", json!(0)),
+                ("/lines/0/discounts", json!([])),
+                ("/lines/0/netAmount", json!(0)),
+                ("/lines/0/totalAmount", json!(0)),
+                ("/taxes", json!([])),
+                ("/itemsAmount", json!(0)),
+                ("/discountAmount", json!(0)),
+                ("/taxAmount", json!(0)),
+                ("/totalAmount", json!(0)),
+                ("/tenders", json!([])),
+                ("/changeAmount", json!(0)),
+            ],
+        );
+        assert!(adds_up(&free));
+        let below = changed(free, &[("/lines/0/lineAmount", json!(-1_000))]);
+        assert!(!adds_up(&below));
+    }
+
+    #[test]
     fn a_sale_that_follows_the_schema_passes_and_an_unknown_field_is_ignored() {
         let parsed = read(&changed(sale(), &[]));
         assert!(parsed.totals_match);
@@ -1581,7 +1714,7 @@ mod tests {
             parsed.modifiers[0]["ingredient_deltas"],
             json!([{"ingredientId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f11", "quantity": "-1.5"}])
         );
-        assert_eq!(parsed.lines[0]["tax_rate_bp"], 1000);
+        assert_eq!(parsed.lines[0].1["tax_rate_bp"], 1000);
         assert_eq!(parsed.taxes[0]["rate_bp"], 1000);
         let mut extra = sale();
         extra["extra"] = json!("x");
@@ -1591,6 +1724,30 @@ mod tests {
         // The kind of the payment is the kind the till wrote.
         let card = changed(sale(), &[("/tenders/0/kind", json!("edc_qris"))]);
         assert_eq!(read(&card).cash, 0);
+    }
+
+    #[test]
+    fn the_mark_is_false_when_it_is_null_or_absent() {
+        // Stock reads a line only when it is not marked.
+        let marked = |payload: &Value| -> Vec<bool> {
+            let parsed = read(payload);
+            assert!(parsed.totals_match);
+            parsed
+                .lines
+                .iter()
+                .map(|(id, row)| {
+                    let is_sold = parsed.sold_lines.iter().any(|sold| sold.id == *id);
+                    assert_eq!(row["is_pass_through"], !is_sold);
+                    !is_sold
+                })
+                .collect()
+        };
+        assert_eq!(marked(&sale()), [false]);
+        assert_eq!(marked(&service()), [true, false]);
+        let null = changed(service(), &[("/lines/0/isPassThrough", json!(null))]);
+        assert_eq!(marked(&null), [false, false]);
+        let text = changed(service(), &[("/lines/0/isPassThrough", json!("yes"))]);
+        assert_eq!(refused(&text), "saleCreate");
     }
 
     #[test]
@@ -1859,6 +2016,7 @@ mod tests {
             ("/isTaxInclusive", json!("false"), "saleCreate"),
             ("/tenders/0/kind", json!("crypto"), "saleCreate"),
             (&format!("{discount}/kind"), json!("fixed"), "saleCreate"),
+            (&format!("{discount}/kind"), json!("buy_get"), "saleCreate"),
             (&format!("{discount}/scope"), json!("bill"), "saleCreate"),
             (&format!("{discount}/origin"), json!("auto"), "saleCreate"),
             ("/taxes/0/taxType", json!("ppn"), "saleCreate"),
@@ -1933,6 +2091,26 @@ mod tests {
     }
 
     #[test]
+    fn the_documented_example_of_a_sale_adds_up() {
+        let schema = serde_json::to_value(SaleCreatePayload::schema()).unwrap();
+        let mut payload = sale();
+        for name in [
+            "lines",
+            "isTaxInclusive",
+            "taxes",
+            "itemsAmount",
+            "discountAmount",
+            "taxAmount",
+            "totalAmount",
+            "tenders",
+            "changeAmount",
+        ] {
+            payload[name] = schema["properties"][name]["examples"][0].clone();
+        }
+        assert!(adds_up(&payload));
+    }
+
+    #[test]
     fn the_sums_of_a_clean_bill_add_up_in_every_mode() {
         for (name, payload) in [
             ("exclusive", sale()),
@@ -1940,6 +2118,7 @@ mod tests {
             ("split order discount and an untaxed line", split()),
             ("discounted to zero", free()),
             ("a free item under an order discount", free_item()),
+            ("a service", service()),
         ] {
             assert!(adds_up(&payload), "{name}");
         }
@@ -2046,6 +2225,30 @@ mod tests {
                 "no payment for a bill with a total",
                 sale(),
                 vec![("/tenders", json!([]))],
+            ),
+            (
+                "a tax rate on money that is only handed on",
+                service(),
+                vec![("/lines/0/taxRatePercent", json!("10"))],
+            ),
+            (
+                "a discount on money that is only handed on",
+                service(),
+                vec![
+                    (
+                        "/lines/0/discounts",
+                        json!([changed(
+                            sale()["lines"][0]["discounts"][0].clone(),
+                            &[("/amount", json!(1_000))],
+                        )]),
+                    ),
+                    ("/lines/0/netAmount", json!(99_000)),
+                    ("/lines/0/totalAmount", json!(99_000)),
+                    ("/discountAmount", json!(1_000)),
+                    ("/totalAmount", json!(101_500)),
+                    ("/tenders/0/amount", json!(101_500)),
+                    ("/changeAmount", json!(3_500)),
+                ],
             ),
         ];
         cases.push((

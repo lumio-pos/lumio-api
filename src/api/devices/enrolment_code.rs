@@ -10,9 +10,9 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QuerySelect, Statement,
+    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, Statement,
     prelude::{Expr, TimeDateTimeWithTimeZone, Uuid},
-    sea_query::{LockType, SimpleExpr},
+    sea_query::SimpleExpr,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -33,11 +33,8 @@ use crate::{
         read_only::ensure_writable,
         subscription::utc_text,
     },
-    audit::{self, Actor},
-    db::{
-        Database, TenantTx,
-        entity::{device_enrolment_code, staff},
-    },
+    audit,
+    db::{Database, TenantTx, entity::device_enrolment_code},
     identity::{EnrolmentCode as NewCode, claim_enrolment_handle},
     permission::Permission,
 };
@@ -253,7 +250,7 @@ pub(in crate::api) async fn end_codes_made_by(
     operation_id = "createEnrolmentCode",
     tag = crate::api::DEVICES_TAG,
     summary = "Make an enrolment code for an outlet",
-    description = "Makes the code that enrols a till to the outlet, and shows it once, in this response. It needs `devices.manage`, and the outlet must be one the user works in. The code is 10 characters of Crockford base32, valid 10 minutes, usable once, and ended by 5 wrong secrets. Only a hash is stored, and the code is in no log and no audit entry. There is no replay: each call makes a new code, and an older live code of the outlet stays valid. With `deviceId` the code enrols that device again, and a new code for a device ends every earlier live code of the same device. The device must be one of the tenant in an outlet the user works in, else 404 `E-170001`, and not revoked, else 403 `E-170005`. A code for a new device, or for a device that moves to another outlet, needs a free device letter in the outlet, else 409 `E-170006`. An archived outlet answers 409 `E-180004`. A tenant in `read_only` gets 403 `E-100010` for a code for a new device, and can make a code for a device that exists. The write is recorded as `enrolment_code.create`, with the outlet, the device and the expiry only.",
+    description = "Makes the code that enrols a till to the outlet, and shows it once, in this response. It needs `devices.manage`, and the outlet must be one the user works in. The code is 10 characters of Crockford base32, valid 10 minutes, usable once, and ended by 5 wrong secrets. Only a hash is stored, and the code is in no log and no audit entry. There is no replay: each call makes a new code, and an older live code of the outlet stays valid. With `deviceId` the code enrols that device again, and a new code for a device ends every earlier live code of the same device. The device must be one of the tenant in an outlet the user works in, else 404 `E-170001`, and not revoked, else 403 `E-170005`. A code for a new device, or for a device that moves to another outlet, needs a free device letter in the outlet, else 409 `E-170006`. An archived outlet answers 409 `E-180004`. A tenant in `read_only` gets 403 `E-100010` for a code for a new device, and can make a code for a device that exists. The write is recorded as `enrolment_code.create`, with the outlet, the device and the expiry only. A till whose data was cleared has no `deviceId`, so make a code for a new device, enrol it, and only then revoke the old device, so the new one gets another letter.",
     params(("outletId" = String, Path, format = "uuid", description = "The outlet the code enrols to.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
     request_body(
         content = EnrolmentCodeCreate,
@@ -287,21 +284,11 @@ pub(in crate::api) async fn create_enrolment_code(
         .as_deref()
         .map(|id| body_uuid(id, "deviceId"))
         .transpose()?;
-    let session = &principal.session;
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
-        .await
-        .map_err(database_error)?;
-    // `FOR SHARE` waits for the `FOR NO KEY UPDATE` of `deactivateStaff`, which the foreign key
-    // on `created_by` (`FOR KEY SHARE`) does not, so no live code outlives a deactivation.
-    let maker = staff::Entity::find_by_id((tx.tenant_id(), session.staff_id))
-        .lock(LockType::Share)
-        .one(&tx)
-        .await
-        .map_err(database_error)?;
-    if maker.is_none_or(|row| row.deactivated_at.is_some()) {
-        return Err(ApiError::NotSignedIn.into());
-    }
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::DevicesManage, None)
+        .await?;
+    let session = &session;
     // A device that exists may be enrolled again, whatever the subscription, so a till of a lapsed
     // tenant can still sell what it has queued.
     if device_id.is_none() {
@@ -361,7 +348,7 @@ pub(in crate::api) async fn create_enrolment_code(
         .map_err(database_error)?;
     audit::record(
         &tx,
-        Actor::Staff(session.staff_id),
+        session.actor(),
         "enrolment_code.create",
         "enrolment_code",
         code_id,

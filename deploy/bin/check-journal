@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Every 5 minutes, as root. Looks for a new ERROR line of the API in the journal, a restart of the
-# API by itself (a crash, a panic or an OOM kill), a failed unit and a system or data disk over 85 %
-# full. A hit pings LUMIO_HEARTBEAT_JOURNAL with /fail, which raises an incident at once. No hit
-# pings it plain, which resolves the incident. Only the ping leaves the VM, never a log line.
+# API or of Caddy by itself (a crash, a panic or an OOM kill), a failed unit and a system or data
+# disk over 85 % full. A hit pings LUMIO_HEARTBEAT_JOURNAL with /fail, which raises an incident at
+# once. No hit pings it plain, which resolves the incident. Only the ping leaves the VM, never a log
+# line.
 set -euo pipefail
 
 : "${LUMIO_HEARTBEAT_JOURNAL:?LUMIO_HEARTBEAT_JOURNAL is not set}"
@@ -29,14 +30,14 @@ if ((errors > 0)); then
 	problems+=("$errors new ERROR lines in the lumio-api journal")
 fi
 
-# Restart=on-failure brings the API back within seconds, so its unit is never left failed, and the
-# lines that systemd and Rust write about a crash or an OOM kill are not JSON. systemd counts those
-# restarts, an OOM kill of the API included. A restart by hand resets the count, so only a rise
-# since the last run is a problem.
-restarts=$(systemctl show --property=NRestarts --value lumio-api)
+# Restart=on-failure brings the API and Caddy back within seconds, so their units are never left
+# failed, and the lines that systemd and Rust write about a crash or an OOM kill are not JSON.
+# systemd counts those restarts, OOM kills included. A restart by hand resets the count of its unit,
+# so only a rise of the sum since the last run is a problem.
+restarts=$(systemctl show --property=NRestarts --value lumio-api caddy | awk '{ n += $1 } END { print n }')
 last_restarts=$(cat -- "$restarts_file" 2>/dev/null || echo "$restarts")
 if ((restarts > last_restarts)); then
-	problems+=("lumio-api restarted itself $((restarts - last_restarts)) times, after a crash or an OOM kill")
+	problems+=("lumio-api or caddy restarted itself $((restarts - last_restarts)) times, after a crash or an OOM kill")
 fi
 
 failed_units=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1 | paste -sd' ')

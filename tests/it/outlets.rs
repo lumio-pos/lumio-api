@@ -9,7 +9,7 @@ use crate::common::{
     denied,
     device::revoke_path,
     fixture::{Fixture, archive_path, column, commit_later, created, id, ok},
-    post_json, query_refused, run, send, sign_up,
+    out_of_scope, post_json, query_refused, run, send, sign_up, until_waiting,
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -39,6 +39,29 @@ fn names(reply: &Reply) -> Vec<&str> {
 }
 
 #[tokio::test]
+async fn a_connection_ended_under_a_statement_gives_503_and_the_next_request_works() {
+    let f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let mut held = f.hold("lock table outlet").await;
+    let mut other = f.db.connect("postgres").await;
+
+    let terminate = async {
+        until_waiting(&mut other, 1).await;
+        run(
+            &mut other,
+            "select pg_terminate_backend(pid) from pg_stat_activity
+             where wait_event_type = 'Lock' and datname = current_database()",
+        )
+        .await;
+    };
+    let (reply, ()) = tokio::join!(f.get(OUTLETS, &owner), terminate);
+    assert_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "E-100004", "_root");
+
+    run(&mut held, "rollback").await;
+    ok(&f.get(OUTLETS, &owner).await);
+}
+
+#[tokio::test]
 async fn a_first_create_gives_201_a_repeat_200_and_another_body_409() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
@@ -65,6 +88,7 @@ async fn a_first_create_gives_201_a_repeat_200_and_another_body_409() {
             "timeZone": "Asia/Makassar",
             "businessDayCutoff": "04:00",
             "businessDayEffectiveFrom": null,
+            "currentBusinessDate": outlet["currentBusinessDate"],
             "isActive": true,
             "createdAt": outlet["createdAt"],
             "updatedAt": outlet["updatedAt"],
@@ -202,6 +226,40 @@ async fn an_owner_profile_that_works_in_some_outlets_cannot_create_one() {
         .patch(&outlet_path(2), &partial, &json!({"phone": "0541 123456"}))
         .await;
     assert_error(&outside, StatusCode::FORBIDDEN, "E-180002", "_root");
+}
+
+#[tokio::test]
+async fn only_a_user_of_every_outlet_renames_the_business_and_writes_its_legal_entities() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.add_legal_entity(&owner, 900, "PT A").await;
+    let partial = f.add_staff(MANAGER_EMAIL, "Owner", &[id(1).as_str()]).await;
+    let audit_before = f.count("audit_event").await;
+    let legal_entity = format!("{LEGAL_ENTITIES}/{}", id(900));
+
+    out_of_scope(&f.patch(TENANT, &partial, &json!({"name": "Baru"})).await);
+    out_of_scope(
+        &f.post(
+            LEGAL_ENTITIES,
+            &partial,
+            &json!({"id": id(901), "name": "PT B"}),
+        )
+        .await,
+    );
+    out_of_scope(
+        &f.patch(&legal_entity, &partial, &json!({"name": "Baru"}))
+            .await,
+    );
+    assert_eq!(ok(&f.get(TENANT, &partial).await)["name"], "Warung Bu Siti");
+    assert_eq!(names(&f.get(LEGAL_ENTITIES, &partial).await), ["PT A"]);
+    assert_eq!(f.count("audit_event").await, audit_before);
+
+    ok(&f.patch(TENANT, &owner, &json!({"name": "Baru"})).await);
+    f.add_legal_entity(&owner, 901, "PT B").await;
+    ok(&f
+        .patch(&legal_entity, &owner, &json!({"name": "PT C"}))
+        .await);
 }
 
 #[tokio::test]
@@ -476,6 +534,43 @@ async fn a_body_that_breaks_a_rule_is_invalid_body_and_names_the_field() {
 
     let outlets = f.count("outlet").await;
     assert_eq!(outlets, 0);
+}
+
+#[tokio::test]
+async fn the_current_business_date_follows_the_values_in_force() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    // A cut-off of 23:59 has not been reached today, except in the last minute of the day, and one
+    // of 00:00 always has.
+    for (number, name, cutoff) in [(1, "Kedai 1", "23:59"), (2, "Kedai 2", "00:00")] {
+        let mut body = outlet_body(number, name);
+        body["businessDayCutoff"] = json!(cutoff);
+        created(&f.post("/outlets", &owner, &body).await);
+    }
+    let today: String = f
+        .scalar("select (now() at time zone 'Asia/Jakarta')::date::text")
+        .await;
+    let yesterday: String = f
+        .scalar("select ((now() at time zone 'Asia/Jakarta')::date - 1)::text")
+        .await;
+
+    let list = f.get("/outlets", &owner).await;
+    assert_eq!(ok(&list)[0]["currentBusinessDate"], yesterday);
+    assert_eq!(ok(&list)[1]["currentBusinessDate"], today);
+
+    // The new cut-off has started the business date of today already, but it waits.
+    let changed = f
+        .patch(
+            &outlet_path(1),
+            &owner,
+            &json!({"businessDayCutoff": "00:00"}),
+        )
+        .await;
+    assert!(ok(&changed)["businessDayEffectiveFrom"].is_string());
+    assert_eq!(ok(&changed)["businessDayCutoff"], "00:00");
+    assert_eq!(ok(&changed)["currentBusinessDate"], yesterday);
+    let one = f.get(&outlet_path(1), &owner).await;
+    assert_eq!(ok(&one)["currentBusinessDate"], yesterday);
 }
 
 #[tokio::test]
@@ -1011,4 +1106,40 @@ async fn an_update_refuses_null_for_a_field_that_cannot_be_cleared() {
             .await;
         assert_error(&reply, StatusCode::BAD_REQUEST, "E-100005", field);
     }
+}
+
+#[tokio::test]
+async fn outlets_sort_by_name_without_regard_to_case() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.run("alter table outlet alter column name type display_name collate pg_c_utf8")
+        .await;
+    for (number, name) in [(1, "Zuppa"), (2, "ayam geprek"), (3, "Air mineral")] {
+        f.add_outlet(&owner, number, name).await;
+    }
+    assert_eq!(
+        names(&f.get(OUTLETS, &owner).await),
+        ["Air mineral", "ayam geprek", "Zuppa"]
+    );
+}
+
+#[tokio::test]
+async fn a_rename_of_the_tenant_waits_for_a_write_in_flight_and_records_the_name_it_replaced() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let mut other = f.hold("update tenant set name = 'Warung Baru'").await;
+
+    let patch = async {
+        f.patch(TENANT, &owner, &json!({"name": "Warung Akhir"}))
+            .await
+    };
+    let (reply, ()) = tokio::join!(patch, commit_later(&mut other));
+    assert_eq!(ok(&reply)["name"], "Warung Akhir");
+    assert_eq!(
+        f.audit_values("tenant.update").await,
+        (
+            Some(json!({"name": "Warung Baru"})),
+            Some(json!({"name": "Warung Akhir"}))
+        )
+    );
 }

@@ -1,4 +1,4 @@
-// What every owner dashboard stream shares: the cap on open streams and the one connection that
+// What every owner dashboard stream shares: the caps on open streams and the one connection that
 // listens for sales. A sale or refund that is stored makes PostgreSQL send a notification to the
 // channel (`reports::rollup`), the listener turns it into a `Signal`, and each stream takes the
 // ones of its own tenant. The notification carries the tenant id and no figure, and a stream reads
@@ -10,8 +10,9 @@ use std::{sync::Arc, time::Duration};
 use axum::response::Response;
 use sea_orm::prelude::Uuid;
 use sqlx::postgres::PgListener;
-use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, broadcast};
+use tokio::sync::{OnceCell, broadcast};
 
+use super::places::{Place, Places};
 use crate::{
     api::{
         error::{ApiError, dashboard_streams_full},
@@ -20,10 +21,6 @@ use crate::{
     db::Database,
 };
 
-/// Streams open at once. One is a task, a small buffer and a socket, so 50 fit in the memory
-/// budget of the VM (`docs/stack.md`, "Memory budget on the VM", capped SSE streams). A starting
-/// value to measure on the VM.
-const MAX_STREAMS: usize = 50;
 /// What a refused stream is told to wait. A place frees when a stream ends, which is at the latest
 /// when its token expires, and 30 seconds keeps the phones that were refused from asking in a loop.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
@@ -47,7 +44,7 @@ pub(super) enum Signal {
 #[derive(Clone)]
 pub(in crate::api) struct Hub {
     signals: broadcast::Sender<Signal>,
-    places: Arc<Semaphore>,
+    places: Places,
     // Set once the first stream has made the listener listen. A VM with no owner app open keeps
     // no listening connection, and `app` can be built without a database.
     listening: Arc<OnceCell<()>>,
@@ -57,18 +54,17 @@ impl Hub {
     pub(in crate::api) fn new() -> Self {
         Self {
             signals: broadcast::channel(SIGNAL_BACKLOG).0,
-            places: Arc::new(Semaphore::new(MAX_STREAMS)),
+            places: Places::default(),
             listening: Arc::new(OnceCell::new()),
         }
     }
 
-    /// Takes one of the places for a stream, which the stream gives back when it ends, or answers
-    /// 503 `E-600004`.
-    pub(super) fn take_place(&self) -> Result<OwnedSemaphorePermit, Response> {
-        // The semaphore is never closed, so a refusal means that every place is taken.
-        Arc::clone(&self.places)
-            .try_acquire_owned()
-            .map_err(|_| dashboard_streams_full(RETRY_AFTER))
+    /// Takes one of the places for a stream of this sign-in, which the stream gives back when it
+    /// ends, or answers 503 `E-600004`.
+    pub(super) fn take_place(&self, tenant_id: Uuid, family_id: Uuid) -> Result<Place, Response> {
+        self.places
+            .take(tenant_id, family_id)
+            .ok_or_else(|| dashboard_streams_full(RETRY_AFTER))
     }
 
     /// Makes sure the listener is listening, which the first stream does and the others find done.
@@ -78,7 +74,7 @@ impl Hub {
         self.listening
             .get_or_try_init(|| async {
                 let listener = connect(database).await.map_err(|error| {
-                    tracing::warn!(%error, "cannot listen for owner dashboard changes");
+                    tracing::error!(%error, "cannot listen for owner dashboard changes");
                     ApiError::DatabaseUnavailable
                 })?;
                 tokio::spawn(relay(listener, database.clone(), self.signals.clone()));

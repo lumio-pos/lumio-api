@@ -10,8 +10,10 @@ use serde_json::{Value, json};
 use crate::common::{
     EMAIL, SignedIn, assert_error, bad_body, denied,
     device::KEY_A,
-    fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
+    fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, item_path, ok},
     id_conflict, invalid_query, out_of_scope, query_refused,
+    stock::{adjustment, count, receipt, wasted},
+    sync::{statuses, till_shop},
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -60,58 +62,6 @@ fn counts(outlet: u32) -> String {
 
 fn count_path(outlet: u32, number: u32) -> String {
     format!("{}/{}", counts(outlet), id(number))
-}
-
-// A count body. A line is the item number and the counted quantity.
-fn count(number: u32, lines: &[(u32, &str)]) -> Value {
-    json!({
-        "id": id(number),
-        "name": null,
-        "lines": lines
-            .iter()
-            .map(|(item, quantity)| json!({
-                "itemId": id(*item),
-                "countedQuantity": quantity,
-            }))
-            .collect::<Vec<_>>(),
-    })
-}
-
-// A receipt body. A line is the item number, the quantity and the unit cost.
-fn receipt(number: u32, lines: &[(u32, &str, &str)]) -> Value {
-    json!({
-        "id": id(number),
-        "reference": null,
-        "note": null,
-        "lines": lines
-            .iter()
-            .map(|(item, quantity, cost)| json!({
-                "itemId": id(*item),
-                "quantity": quantity,
-                "unitCostAmount": cost,
-            }))
-            .collect::<Vec<_>>(),
-    })
-}
-
-fn adjustment(number: u32, item: u32, delta: &str, reason: &str) -> Value {
-    json!({
-        "id": id(number),
-        "itemId": id(item),
-        "quantityDelta": delta,
-        "reason": reason,
-        "note": null,
-    })
-}
-
-fn wasted(number: u32, item: u32, quantity: &str, reason: &str) -> Value {
-    json!({
-        "id": id(number),
-        "itemId": id(item),
-        "quantity": quantity,
-        "reason": reason,
-        "note": null,
-    })
 }
 
 async fn shop() -> (Fixture, SignedIn) {
@@ -317,7 +267,45 @@ async fn a_receipt_on_zero_or_negative_stock_takes_the_price_paid() {
     assert_eq!(created(&zero)[0]["averageCostAfterAmount"], "3000");
 }
 
+#[tokio::test]
+async fn an_opening_stock_keeps_its_typed_cost_when_goods_come_in() {
+    let (f, owner) = shop().await;
+    f.type_cost(&owner, SUGAR, "2800").await;
+    for (number, item) in [(10, SUGAR), (11, MILK)] {
+        let opening = adjustment(number, item, "100", "opening_balance");
+        created(&f.post(&adjustments(1), &owner, &opening).await);
+    }
+    let goods = receipt(1, &[(SUGAR, "10", "3000"), (MILK, "10", "3000")]);
+    created(&f.post(&receipts(1), &owner, &goods).await);
+    // 100 at 2800 and 10 at 3000. The milk has no typed cost, so it takes the price paid.
+    assert_eq!(on_hand(&f, &owner, 1, SUGAR).await.1, "2818.1818");
+    assert_eq!(on_hand(&f, &owner, 1, MILK).await.1, "3000");
+}
+
 // ---- Adjustments and waste -----------------------------------------------------------------
+
+#[tokio::test]
+async fn waste_and_counts_cost_the_typed_cost_before_goods_come_in() {
+    let (f, owner) = shop().await;
+    f.type_cost(&owner, SUGAR, "1500").await;
+    let lost = f
+        .post(&waste(1), &owner, &wasted(10, SUGAR, "2", "damaged"))
+        .await;
+    let row = created(&lost);
+    assert_eq!(row["unitCostAmount"], "1500");
+    assert_eq!(row["totalCostAmount"], "-3000");
+    assert_eq!(row["averageCostAfterAmount"], "0");
+    // From -2 to 3.
+    let counted = f
+        .post(&counts(1), &owner, &count(COUNT_1, &[(SUGAR, "3")]))
+        .await;
+    let line = &created(&counted)["lines"][0];
+    assert_eq!(line["differenceCostAmount"], "7500");
+    assert_eq!(
+        on_hand(&f, &owner, 1, SUGAR).await,
+        ("3".into(), "0".into())
+    );
+}
 
 #[tokio::test]
 async fn adjustments_and_waste_use_the_average_cost_and_never_change_it() {
@@ -436,6 +424,55 @@ async fn negative_stock_is_written_and_flagged_never_refused() {
     assert_eq!(alert["isNegative"], true);
     assert_eq!(alert["isLow"], false);
     assert_eq!(alert["lowStockThreshold"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_alerts_say_what_is_an_ingredient_and_filter_the_negative_ones() {
+    let (f, owner) = shop().await;
+    for (number, item) in [(1, SUGAR), (2, BEANS)] {
+        ok(&f
+            .put(
+                &threshold(1, item),
+                &owner,
+                &json!({"lowStockThreshold": "5"}),
+            )
+            .await);
+        created(
+            &f.post(
+                &receipts(1),
+                &owner,
+                &receipt(number, &[(item, "2", "1000")]),
+            )
+            .await,
+        );
+    }
+    created(
+        &f.post(&waste(1), &owner, &wasted(30, BEANS, "3", "spoiled"))
+            .await,
+    );
+    let listed = |reply: &crate::common::Reply| -> Vec<(String, bool)> {
+        ok(reply)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|alert| {
+                (
+                    alert["itemId"].as_str().unwrap().to_owned(),
+                    alert["isIngredient"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+
+    let all = f.get(ALERTS, &owner).await;
+    assert_eq!(listed(&all), [(id(BEANS), true), (id(SUGAR), false)]);
+    let negative = f.get(&format!("{ALERTS}?isNegative=true"), &owner).await;
+    assert_eq!(listed(&negative), [(id(BEANS), true)]);
+    assert_eq!(negative.body["meta"]["total"], 1);
+    assert_eq!(column(ok(&all), "unit"), ["pcs", "pcs"]);
+    let low = f.get(&format!("{ALERTS}?isNegative=false"), &owner).await;
+    assert_eq!(listed(&low), [(id(SUGAR), false)]);
+    assert_eq!(low.body["meta"]["total"], 1);
 }
 
 #[tokio::test]
@@ -890,11 +927,7 @@ async fn lines_in_opposite_orders_lock_in_one_order_and_never_deadlock() {
 #[tokio::test]
 async fn every_cost_field_is_null_without_the_cost_permission() {
     let (mut f, owner) = shop().await;
-    f.run(
-        "update role set permissions = array_remove(permissions, 'costs.view')
-           where name = 'Manager'",
-    )
-    .await;
+    f.take_from_managers("costs.view").await;
     let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
 
     let mut replies = vec![
@@ -1025,7 +1058,13 @@ async fn the_permission_the_scope_the_subscription_and_the_outlet_state_are_chec
         .await;
     assert_error(&unknown, StatusCode::NOT_FOUND, "E-180001", "_root");
 
-    // A cashier holds no stock permission.
+    // The Cashier template records stock, until the owner takes that from the role.
+    created(
+        &f.post(&receipts(1), &cashier, &receipt(9, &[(SUGAR, "1", "100")]))
+            .await,
+    );
+    f.run("update role set permissions = '{sales.sell}' where name = 'Cashier'")
+        .await;
     denied(
         &f.post(&receipts(1), &cashier, &receipt(7, &[(SUGAR, "1", "100")]))
             .await,
@@ -1207,19 +1246,21 @@ async fn levels_are_listed_filtered_sorted_and_paged() {
     }
 
     // An item that stops being stocked keeps its level and its ledger, and takes no more writes.
+    assert_eq!(
+        ok(&f.get(&level(1, SUGAR), &owner).await)["isStocked"],
+        true
+    );
     f.run(&format!(
         "update item set is_stocked = false where id = '{}'",
         id(SUGAR)
     ))
     .await;
-    assert_eq!(
-        ok(&f.get(&levels(1), &owner).await)
-            .as_array()
-            .unwrap()
-            .len(),
-        3
-    );
-    assert_eq!(ok(&f.get(&level(1, SUGAR), &owner).await)["onHand"], "10");
+    let all = f.get(&levels(1), &owner).await;
+    assert_eq!(column(ok(&all), "itemName"), ["Beans", "Milk", "Sugar"]);
+    assert_eq!(ok(&all)[2]["isStocked"], false);
+    let sugar = f.get(&level(1, SUGAR), &owner).await;
+    assert_eq!(ok(&sugar)["isStocked"], false);
+    assert_eq!(ok(&sugar)["onHand"], "10");
     let movements_of = f
         .get(&format!("{}?itemId={}", movements(1), id(SUGAR)), &owner)
         .await;
@@ -1257,6 +1298,61 @@ async fn levels_are_listed_filtered_sorted_and_paged() {
             "itemId",
         );
     }
+}
+
+#[tokio::test]
+async fn the_low_and_negative_filters_show_what_the_alerts_show() {
+    let (f, owner) = shop().await;
+    for (number, item) in [(10, SUGAR), (11, MILK), (12, BEANS)] {
+        let lost = wasted(number, item, "1", "expired");
+        created(&f.post(&waste(1), &owner, &lost).await);
+    }
+    for (item, field) in [(SUGAR, "isStocked"), (MILK, "isActive")] {
+        let mut body = ok(&f.get(&item_path(item), &owner).await).clone();
+        body[field] = json!(false);
+        ok(&f.put(&item_path(item), &owner, &body).await);
+    }
+    for path in [
+        format!("{}?status=low", levels(1)),
+        format!("{}?status=negative", levels(1)),
+        ALERTS.to_owned(),
+    ] {
+        let listed = f.get(&path, &owner).await;
+        assert_eq!(column(ok(&listed), "itemName"), ["Beans"], "{path}");
+    }
+    let all = f.get(&levels(1), &owner).await;
+    assert_eq!(column(ok(&all), "itemName"), ["Beans", "Milk", "Sugar"]);
+}
+
+#[tokio::test]
+async fn a_level_says_what_a_unit_costs_now() {
+    let (f, owner) = shop().await;
+    f.type_cost(&owner, SUGAR, "2800").await;
+    f.type_cost(&owner, MILK, "0").await;
+    for (number, item) in [(10, SUGAR), (11, MILK), (12, BEANS)] {
+        let opening = adjustment(number, item, "8", "opening_balance");
+        created(&f.post(&adjustments(1), &owner, &opening).await);
+    }
+    let costs = async |item| {
+        let reply = f.get(&level(1, item), &owner).await;
+        let read = ok(&reply);
+        (
+            read["averageCostAmount"].clone(),
+            read["unitCostAmount"].clone(),
+        )
+    };
+    // No goods came in, so the typed cost counts. A cost of 0 is known, and nobody typed one for
+    // the beans.
+    assert_eq!(costs(SUGAR).await, (json!("0"), json!("2800")));
+    assert_eq!(costs(MILK).await, (json!("0"), json!("0")));
+    assert_eq!(costs(BEANS).await, (json!("0"), Value::Null));
+
+    let goods = receipt(1, &[(SUGAR, "5", "3000"), (BEANS, "2", "90")]);
+    created(&f.post(&receipts(1), &owner, &goods).await);
+    f.type_cost(&owner, SUGAR, "9000").await;
+    // 8 at 2800 and 5 at 3000. The cost typed later does not count any more.
+    assert_eq!(costs(SUGAR).await, (json!("2876.9231"), json!("2876.9231")));
+    assert_eq!(costs(BEANS).await, (json!("90"), json!("90")));
 }
 
 #[tokio::test]
@@ -1629,8 +1725,11 @@ async fn the_ledger_is_filtered_and_paged_without_skipping_rows_of_one_instant()
         )
         .await;
     assert_eq!(ok(&on_day).as_array().unwrap().len(), 6);
-    f.run("update stock_movement set business_date = date '2020-01-10' where type = 'waste'")
-        .await;
+    f.run(
+        "update stock_movement set business_date = date '2020-01-10',
+            occurred_at = timestamptz '2020-01-10 05:00+00' where type = 'waste'",
+    )
+    .await;
     let before = f
         .get(
             &format!("{}?businessDateTo=2020-01-10", movements(1)),
@@ -1692,6 +1791,11 @@ async fn the_item_name_of_a_movement_is_the_name_now() {
     .await;
     let list = f.get(&movements(1), &owner).await;
     assert_eq!(column(ok(&list), "itemName"), ["Gula"]);
+    assert_eq!(
+        ok(&list)[0]["unit"],
+        ok(&f.get(&level(1, SUGAR), &owner).await)["unit"]
+    );
+    assert_eq!(ok(&list)[0]["soldItemName"], Value::Null);
     assert_eq!(
         ok(&f.get(&level(1, SUGAR), &owner).await)["itemName"],
         "Gula"
@@ -1771,6 +1875,10 @@ async fn a_count_sets_the_quantity_on_hand_and_writes_the_difference() {
     assert_eq!(result["countedBy"], staff);
     assert_eq!(result["pendingDeviceCount"], 0);
     assert_eq!(result["totalDifferenceCostAmount"], "-1500");
+    assert_eq!(result["lineCount"], 2);
+    let listed = f.get(&counts(1), &owner).await;
+    assert_eq!(ok(&listed)[0]["lineCount"], 2);
+    assert_eq!(ok(&listed)[0]["lines"], json!([]));
     // The lines are in the order of the item names.
     assert_eq!(column(&result["lines"], "itemName"), ["Milk", "Sugar"]);
     let sugar = line_of(result, SUGAR);
@@ -1930,7 +2038,7 @@ async fn an_item_with_no_level_yet_is_counted_from_zero() {
     let line = &created(&reply)["lines"][0];
     assert_eq!(line["expectedQuantity"], "0");
     assert_eq!(line["difference"], "4");
-    // The average of an item with no receipt is 0, so the difference costs nothing.
+    // The item has no receipt and no typed cost, so the difference costs 0.
     assert_eq!(line["differenceCostAmount"], "0");
     assert_eq!(
         on_hand(&f, &owner, 1, SUGAR).await,
@@ -2367,6 +2475,40 @@ async fn a_device_that_still_holds_operations_makes_the_count_warn() {
 }
 
 #[tokio::test]
+async fn a_till_with_an_open_shift_that_went_quiet_makes_the_count_warn() {
+    let (mut f, owner, till, ctx) = till_shop(&["Kedai 1"]).await;
+    let mut sugar = item(SUGAR, "Sugar");
+    sugar["isStocked"] = json!(true);
+    created(&f.post(ITEMS, &owner, &sugar).await);
+    let device = till.device.device.clone();
+    let quiet = format!(
+        "update device set last_sync_at = now() - interval '75 minutes' where id = '{device}'"
+    );
+
+    let reply = f.push(&till, &[ctx.open(1, 1, 0)], 0).await;
+    assert_eq!(statuses(&reply), ["applied"], "{}", reply.body);
+    let fresh = f
+        .post(&counts(1), &owner, &count(COUNT_1, &[(SUGAR, "9")]))
+        .await;
+    assert_eq!(created(&fresh)["pendingDeviceCount"], 0);
+
+    // It may be selling offline.
+    f.run(&quiet).await;
+    let silent = f
+        .post(&counts(1), &owner, &count(COUNT_2, &[(SUGAR, "8")]))
+        .await;
+    assert_eq!(created(&silent)["pendingDeviceCount"], 1);
+
+    let reply = f.push(&till, &[ctx.close(2, 1, 0)], 0).await;
+    assert_eq!(statuses(&reply), ["applied"], "{}", reply.body);
+    f.run(&quiet).await;
+    let closed = f
+        .post(&counts(1), &owner, &count(COUNT_3, &[(SUGAR, "7")]))
+        .await;
+    assert_eq!(created(&closed)["pendingDeviceCount"], 0);
+}
+
+#[tokio::test]
 async fn counts_are_listed_newest_first_with_no_lines_and_paged() {
     let (mut f, owner) = shop().await;
     stocked(&f, &owner).await;
@@ -2416,7 +2558,8 @@ async fn counts_are_listed_newest_first_with_no_lines_and_paged() {
 
     // The business date is the outlet's day, whatever today is.
     f.run(&format!(
-        "update stock_count set business_date = date '2020-01-10' where id = '{}'",
+        "update stock_count set business_date = date '2020-01-10',
+            counted_at = timestamptz '2020-01-10 05:00+00' where id = '{}'",
         id(COUNT_1)
     ))
     .await;
@@ -2498,11 +2641,7 @@ async fn one_count_is_read_with_its_lines_only_in_its_own_outlet() {
 async fn the_cost_fields_of_a_count_are_null_without_the_cost_permission() {
     let (mut f, owner) = shop().await;
     stocked(&f, &owner).await;
-    f.run(
-        "update role set permissions = array_remove(permissions, 'costs.view')
-           where name = 'Manager'",
-    )
-    .await;
+    f.take_from_managers("costs.view").await;
     let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
     let body = count(COUNT_1, &[(SUGAR, "8"), (MILK, "4")]);
     let replies = [
@@ -2582,7 +2721,9 @@ async fn who_may_count_where_and_when() {
         "_root",
     );
 
-    // A cashier holds no stock permission.
+    // A role with no stock permission.
+    f.run("update role set permissions = '{sales.sell}' where name = 'Cashier'")
+        .await;
     denied(
         &f.post(&counts(1), &cashier, &count(COUNT_3, &[(SUGAR, "1")]))
             .await,

@@ -22,8 +22,12 @@ use sea_orm::{
     prelude::{TimeDate, TimeDateTimeWithTimeZone, Uuid},
 };
 
+use super::not_an_instant;
 use crate::{
-    api::error::{ApiError, database_error},
+    api::{
+        error::{ApiError, database_error, sqlstate},
+        sync::instant::{CLOCK_AHEAD, STOCK_BEHIND},
+    },
     db::{TenantTx, entity::item},
     push::{self, PushAlertType},
 };
@@ -44,6 +48,23 @@ pub(super) struct Level {
     pub(super) on_hand_milli: i64,
     pub(super) average_cost_e4: i64,
     pub(super) low_stock_threshold_milli: Option<i64>,
+    pub(super) typed_cost_e4: Option<i64>,
+}
+
+impl Level {
+    pub(super) fn unit_cost_e4(&self) -> Option<i64> {
+        unit_cost_e4(self.average_cost_e4, self.typed_cost_e4)
+    }
+}
+
+/// What one unit costs: the average, or the typed cost of the item while there is no average.
+/// None is unknown.
+pub(super) fn unit_cost_e4(average_cost_e4: i64, typed_cost_e4: Option<i64>) -> Option<i64> {
+    if average_cost_e4 > 0 {
+        Some(average_cost_e4)
+    } else {
+        typed_cost_e4
+    }
 }
 
 /// Takes the lock of the stock of an outlet until the transaction ends. It is held by the writers
@@ -92,11 +113,13 @@ pub(super) async fn lock_levels(
     let rows = tx
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "select item_id, on_hand_milli, average_cost_e4, low_stock_threshold_milli
-             from stock_level
-             where tenant_id = $1 and outlet_id = $2 and item_id = any($3::uuid[])
-             order by item_id
-             for update",
+            "select l.item_id, l.on_hand_milli, l.average_cost_e4, l.low_stock_threshold_milli,
+                    i.cost_e4
+             from stock_level l
+             join item i on i.tenant_id = l.tenant_id and i.id = l.item_id
+             where l.tenant_id = $1 and l.outlet_id = $2 and l.item_id = any($3::uuid[])
+             order by l.item_id
+             for update of l",
             [tx.tenant_id().into(), outlet_id.into(), ids.into()],
         ))
         .await?;
@@ -108,6 +131,7 @@ pub(super) async fn lock_levels(
                     on_hand_milli: row.try_get("", "on_hand_milli")?,
                     average_cost_e4: row.try_get("", "average_cost_e4")?,
                     low_stock_threshold_milli: row.try_get("", "low_stock_threshold_milli")?,
+                    typed_cost_e4: row.try_get("", "cost_e4")?,
                 },
             ))
         })
@@ -204,9 +228,75 @@ pub(in crate::api) async fn clock(tx: &TenantTx, outlet_id: Uuid) -> Result<Cloc
     })
 }
 
+/// The time that a till gave, the business day of the outlet that holds it, and whether the time is
+/// in the window: at most `CLOCK_AHEAD` ahead and `behind` back.
+pub(in crate::api) async fn clock_at(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+    at: &str,
+    behind: &str,
+) -> Result<(Clock, bool), DbErr> {
+    let row = tx
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select at, business_date(at, $2) as business_date,
+                    at between now() - $3::interval and now() + $4::interval as in_window
+             from (select $1::timestamptz as at) t",
+            [
+                at.into(),
+                outlet_id.into(),
+                behind.into(),
+                CLOCK_AHEAD.into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound("the business date of a till clock".to_owned()))?;
+    let clock = Clock {
+        at: row.try_get("", "at")?,
+        business_date: row.try_get("", "business_date")?,
+    };
+    Ok((clock, row.try_get("", "in_window")?))
+}
+
+/// The time that a till gave a stock record, and None outside the window. `check_occurred_at` has
+/// read the text, so the only thing left for the database to refuse is a date that does not exist.
+pub(super) async fn till_clock(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+    at: &str,
+    behind: &str,
+) -> Result<Option<Clock>, Response> {
+    let (clock, in_window) =
+        clock_at(tx, outlet_id, at, behind)
+            .await
+            .map_err(|error| match sqlstate(&error) {
+                // Class 22 is a data exception.
+                Some(state) if state.starts_with("22") => not_an_instant(),
+                _ => database_error(error).into(),
+            })?;
+    Ok(in_window.then_some(clock))
+}
+
+/// The time of goods in, an adjustment or waste: the one its till gave, or the time of the write
+/// when it gave none or one outside the window. A count takes no such second choice
+/// (`counts::apply`).
+pub(super) async fn record_clock(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+    occurred_at: Option<&str>,
+) -> Result<Clock, Response> {
+    if let Some(at) = occurred_at
+        && let Some(given) = till_clock(tx, outlet_id, at, STOCK_BEHIND).await?
+    {
+        return Ok(given);
+    }
+    Ok(clock(tx, outlet_id).await?)
+}
+
 /// What a stock write needs of a catalogue item.
 pub(super) struct ItemInfo {
     pub(super) name: String,
+    pub(super) unit: String,
     pub(super) is_stocked: bool,
 }
 
@@ -218,11 +308,12 @@ pub(super) async fn items(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows: Vec<(Uuid, String, bool)> = item::Entity::find()
+    let rows: Vec<(Uuid, String, String, bool)> = item::Entity::find()
         .select_only()
         .columns([
             item::Column::Id,
             item::Column::Name,
+            item::Column::Unit,
             item::Column::IsStocked,
         ])
         .filter(item::Column::Id.is_in(ids.iter().copied()))
@@ -232,7 +323,14 @@ pub(super) async fn items(
         .map_err(database_error)?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, is_stocked)| (id, ItemInfo { name, is_stocked }))
+        .map(|(id, name, unit, is_stocked)| {
+            let info = ItemInfo {
+                name,
+                unit,
+                is_stocked,
+            };
+            (id, info)
+        })
         .collect())
 }
 
@@ -328,6 +426,24 @@ mod tests {
         average_after_receipt(on_hand, average, received, cost)
             .ok()
             .unwrap()
+    }
+
+    #[test]
+    fn a_unit_costs_the_average_and_the_typed_cost_while_there_is_none() {
+        for (average_cost_e4, typed_cost_e4, expected) in [
+            (25_000_000, Some(28_000_000), Some(25_000_000)),
+            (0, Some(28_000_000), Some(28_000_000)),
+            (0, None, None),
+            (0, Some(0), Some(0)),
+        ] {
+            let level = Level {
+                on_hand_milli: 0,
+                average_cost_e4,
+                low_stock_threshold_milli: None,
+                typed_cost_e4,
+            };
+            assert_eq!(level.unit_cost_e4(), expected);
+        }
     }
 
     #[test]

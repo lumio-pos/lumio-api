@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packs the three release binaries with deploy/ and db/bootstrap.sql into lumio-<version>.tar.gz and
+# Packs the three release binaries with deploy/ and the files of db/ into lumio-<version>.tar.gz and
 # writes lumio-<version>.tar.gz.sha256 beside it. The sha256 proves the file arrived whole, not
 # who made it.
 # Usage: deploy/package <directory with the binaries> <output directory>
@@ -27,7 +27,7 @@ install -d "$stage/$name/bin" "$stage/$name/db"
 for binary in lumio-api lumio-migrate lumio-admin; do
 	install -m 755 "$bin_dir/$binary" "$stage/$name/bin/$binary"
 done
-install -m 644 "$repo/db/bootstrap.sql" "$stage/$name/db/bootstrap.sql"
+install -m 644 "$repo/db/bootstrap.sql" "$repo/db/after_restore.sql" "$stage/$name/db/"
 # Tracked files only, so a local run does not pack an editor backup.
 git -C "$repo" ls-files -z -- deploy | tar -C "$repo" --null --files-from=- -cf - | tar -C "$stage/$name" -xf -
 # The restore drill is a CI job, not a part of the VM.

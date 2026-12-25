@@ -1,10 +1,11 @@
 // The operation `sale.create` that a cashier device pushes: what is stored as sent, what is
 // flagged, what counts in the shift, and what is refused (`docs/contract/sync.md`).
 
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::common::{
-    DEVICE_KEY_A, EMAIL, Reply, SignedIn,
+    DEVICE_KEY_A, EMAIL, Reply, SignedIn, assert_error,
     device::{KEY_B, Till, revoke_path},
     fixture::{Fixture, created, id, item, ok},
     sync::{COFFEE, Ctx, bill, cash_and_qris, changed, error, flags, results, statuses, till_shop},
@@ -508,6 +509,28 @@ async fn an_item_a_tender_or_a_staff_member_the_tenant_does_not_hold_is_flagged(
 }
 
 #[tokio::test]
+async fn a_profile_that_a_discount_names_as_beneficiary_is_not_deleted() {
+    let mut s = shop().await;
+    let cashier = s.f.role_id("Cashier").await;
+    let helper = json!({
+        "id": id(1), "name": "Budi", "roleId": cashier, "hasAllOutlets": true, "outletIds": [],
+    });
+    created(&s.f.post("/staff", &s.owner, &helper).await);
+    let sale = changed(
+        s.bill(1, 1),
+        &[("/lines/0/discounts/0/beneficiaryStaffId", json!(id(1)))],
+    );
+    let c = &s.ctx;
+    let reply = s.push(&[c.open(1, 1, 0), c.sale(2, sale)]).await;
+    assert_eq!(statuses(&reply), ["applied"; 2]);
+
+    let path = format!("/staff/{}", id(1));
+    let refused = s.f.delete(&path, &s.owner).await;
+    assert_error(&refused, StatusCode::CONFLICT, "E-160004", "_root");
+    assert_eq!(ok(&s.f.get(&path, &s.owner).await)["name"], "Budi");
+}
+
+#[tokio::test]
 async fn an_archived_item_and_an_inactive_tender_are_still_known() {
     let mut s = shop().await;
     let c = s.ctx.clone();
@@ -544,6 +567,31 @@ async fn a_date_that_does_not_exist_is_quarantined_by_the_database() {
     assert_eq!(error(&results(&reply)[1]).0, "E-200003");
     assert_eq!(s.f.count("sale").await, 0);
     assert_eq!(s.f.cash_sales(1).await, 0);
+}
+
+#[tokio::test]
+async fn an_instant_in_year_9999_is_quarantined_because_its_business_date_would_be_year_10000() {
+    let s = shop().await;
+    let c = s.ctx.clone();
+    let sale = changed(
+        s.bill(1, 1),
+        &[("/soldAt", json!("9999-12-31T23:59:59.000Z"))],
+    );
+    let mut late_open = c.open(3, 2, 0);
+    late_open["shiftOpen"]["openedAt"] = json!("9999-12-31T23:59:59Z");
+    let reply = s.push(&[c.open(1, 1, 0), c.sale(2, sale), late_open]).await;
+    // The lists decode every business date, so a stored one in year 10000 would break them for good.
+    ok(&s.f.get("/sales", &s.owner).await);
+    ok(&s.f.get(SHIFTS, &s.owner).await);
+    assert_eq!(statuses(&reply), ["applied", "quarantined", "quarantined"]);
+    let found: Vec<(&str, &str)> = results(&reply)[1..].iter().map(error).collect();
+    assert_eq!(
+        found,
+        [
+            ("E-200003", "saleCreate.soldAt"),
+            ("E-200003", "shiftOpen.openedAt")
+        ]
+    );
 }
 
 #[tokio::test]
@@ -900,10 +948,32 @@ async fn fifty_sales_apply_in_one_push() {
     assert_eq!(s.f.cash_sales(1).await, 50 * 44_000);
 }
 
+#[tokio::test]
+async fn a_line_takes_as_many_options_as_an_item_can_offer() {
+    let mut s = shop().await;
+    let c = s.ctx.clone();
+    // 20 groups of 50 options. None has a price or a change of stock, so the list price holds the
+    // 2000 of the one option of the bill.
+    let mut bill = s.bill(1, 1);
+    let option = changed(
+        bill["lines"][0]["modifiers"][0].clone(),
+        &[("/priceDelta", json!(0)), ("/ingredientDeltas", json!([]))],
+    );
+    bill["lines"][0]["modifiers"] = json!(vec![option; 1000]);
+    bill["lines"][0]["listUnitPrice"] = json!(22_000);
+    let reply = s.push(&[c.open(1, 1, 0), c.sale(2, bill)]).await;
+    assert_eq!(statuses(&reply), ["applied"; 2]);
+    assert_eq!(flags(&reply), [[""; 0]; 2]);
+    assert_eq!(s.f.count("sale_line_modifier").await, 1000);
+    let read = s.f.get(&format!("/sales/{}", id(4001)), &s.owner).await;
+    let options = ok(&read)["lines"][0]["modifiers"].as_array().unwrap().len();
+    assert_eq!(options, 1000);
+}
+
 // ---- The contract ----------------------------------------------------------------------------
 
 #[test]
-fn the_document_gives_the_result_flags_one_enum_of_eight_values() {
+fn the_document_gives_the_result_flags_one_enum_of_nine_values() {
     let document: Value = serde_json::from_str(include_str!("../../openapi.json")).unwrap();
     let schemas = &document["components"]["schemas"];
     assert_eq!(
@@ -920,7 +990,8 @@ fn the_document_gives_the_result_flags_one_enum_of_eight_values() {
             "unknown_reference",
             "value_out_of_range",
             "receipt_number_reused",
-            "totals_mismatch"
+            "totals_mismatch",
+            "quantity_exceeded"
         ])
     );
     assert_eq!(

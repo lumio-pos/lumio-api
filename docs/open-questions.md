@@ -11,8 +11,8 @@ removes it here and records the decision where it belongs.
 Q numbers refer to the owner's numbered list of 24 product questions, answered on 10 December
 2026, with further answers on 11, 17 and 18 December 2026. The proposed answers in
 `contract/questions.md` are the basis to build on since 19 December 2026 (`CLAUDE.md`, "Fixed"),
-and each decided question lives there or in `CLAUDE.md`. Still open for the owner: Q3b, Q11 and
-Q24. Q3b and Q11 are open but no API work waits on them. Owner items without a Q number have an
+and each decided question lives there or in `CLAUDE.md`. Still open for the owner: Q3b, Q11,
+Q24 and O15. Q3b and Q11 are open but no API work waits on them. Owner items without a Q number have an
 id with the letter O. Team items have a number. Ids are never reused or renumbered, and a new
 item takes the next free one.
 
@@ -24,12 +24,19 @@ their ids, except these, which `stack.md` answers: items 4 in layer 3, 6 in laye
 
 ## The owner decides
 
-### Q24. Launch date, team and support
+### Q24. Team and support
 
-- **Question.** Q24 also covers the launch date, the team and support. These parts have not been asked yet. Its first-integration part was answered on 11 December 2026.
+- **Question.** Q24 also covers the team and support. These parts have not been asked yet. Its first-integration part was answered on 11 December 2026 and its launch date on 24 December 2026 (`CLAUDE.md`, "Fixed").
 - **Options.** None recorded yet.
 - **Recommendation.** Assessment: ask them before the launch checklist is written.
 - **What waits on it.** The launch checklist and the support process, which includes how customer service switches add-ons on for a tenant. No endpoint of release 1 waits on it (assessment).
+
+### O15. Names of the role templates
+
+- **Question.** Sign-up makes the role templates `Owner`, `Manager` and `Cashier` (`CLAUDE.md`, "Fixed", 11 December 2026). Should new shops get Indonesian names?
+- **Options.** Keep the English names, or name the roles of new shops `Pemilik`, `Manajer` and `Kasir`.
+- **Recommendation.** Assessment: `Pemilik`, `Manajer`, `Kasir` for new shops.
+- **What waits on it.** A migration that replaces the sign-up function, asked by the web back office (LUM-165). Nothing else waits.
 
 ## Inputs only the owner has
 
@@ -40,16 +47,15 @@ The session cannot supply these. The owner holds each one. LUM-72
 - **Resend account and sender domain.** The production Resend account and a domain the owner controls that Resend verifies (item 29). Waits on it: the sign-up code and the reset link in production.
 - **Firebase service account key.** The credential the API uses to send push alerts to the owner app through FCM (`stack.md`, layers 4 and 5). Waits on it: push alerts to the owner app.
 - **Azure subscription.** The subscription that holds the VM and the storage account (`stack.md`, layer 15), and the region of the VM if one already runs. An existing VM's region replaces the pick in layer 15. Waits on it: every deployment step.
-- **Launch date, team and support.** Q24 above.
+- **Legal view on the log of Lumio staff.** Whether the log of what Lumio staff do may be kept for 3 years (`contract/platform.md`, "Audit actions"). Waits on it: the launch of the console.
+- **Team and support.** Q24 above.
 
 ## The team decides
 
 These are the choices inside the fixed stack that the owner has not confirmed one by one. Until
 that happens, each recommendation is the working default for the build, and the session may settle
-an open part itself, marked as settled by the session (`CLAUDE.md`, "Fixed", 19 December 2026). The
-first two milestones (service skeleton and tenant isolation) already build on four of them: the
-PostgreSQL version, the tokio line, where migrations run, and no pooler. The others are not built
-yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
+an open part itself, marked as settled by the session (`CLAUDE.md`, "Fixed", 19 December 2026). What the
+code does today is under "In the code" of each item. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 
 ### 1. PostgreSQL major version
 
@@ -97,7 +103,7 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Options.** A) They take plain business dates and the outlet, apply the outlet's business day cut-off on the server, and return business dates per row. B) They take and return instants, and the client applies the cut-off.
 - **Working default.** A, adopted on 13 December 2026. Report endpoints take plain business dates and the outlet, apply the outlet's business day cut-off on the server and return a business date per row. The outlet resource carries its IANA time zone, so clients can show instants in the outlet's zone.
 - **Reason.** Assessment. The server holds the cut-off and the outlet's time zone, and an owner may sit in another zone than the outlet. The day-close report per outlet and business date, decided by the owner on 11 December 2026, has this shape.
-- **In the code.** Built for the day-close reports (LUM-64) and for the sales summary, the item sales and the export (LUM-65), which take plain business dates. The owner dashboard is not built yet.
+- **In the code.** Built for the day-close reports (LUM-64) and for the sales summary, the item sales and the export (LUM-65), which take plain business dates. The owner dashboard (LUM-66) shows the current business date of each outlet.
 - **What waits on it.** The report and day-close endpoints, the keys of the rollup tables, and the report screens of the web back office.
 
 ### 27. Does the web back office use the live stream?
@@ -106,7 +112,7 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Options.** A) No stream for the web app in release 1. B) The web app uses the same stream, so the stream route accepts the cookie session next to a bearer token.
 - **Working default.** A, adopted on 13 December 2026. The web back office has no live stream in release 1, and the stream route accepts a bearer token only.
 - **Reason.** Assessment. The web back office is a report and settings tool, and no decision asks for live totals there. The web notes say a live dashboard could be added later with server-sent events, which work with cookie sessions.
-- **In the code.** Not built yet.
+- **In the code.** Built (LUM-66). `streamOwnerDashboard` takes the owner-app token only.
 - **What waits on it.** The authentication schemes the stream route accepts, and how many open streams the semaphore cap must allow (`contract/questions.md`, row 15).
 
 ### 29. Mail service
@@ -125,5 +131,5 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Working default.** The values of LUM-A-29 section 8.5 and row C81 (access tokens 15 minutes, refresh tokens 30 days), settled by the session on 19 December 2026. A token family ends 90 days after its sign-in (LUM-15, settled by the session). The per-IP limits and the per-address budgets are settled by the session in LUM-39, on 19 December 2026.
 - **Reason.** Assessment. One shop router can serve several back-office users, so a per-IP limit must leave room for them (`stack.md`, layer 3).
 - **In the code.** Sign-up: a code lives 10 minutes, the fifth wrong code ends the sign-up, 100 wrong codes in 24 hours drop further starts (LUM-13). Sign-in: 30 minutes idle, 12 hours absolute, five wrong passwords lock for 15 minutes (LUM-37). Reset: a link lives 30 minutes, an account has one live link, and a password change drops it (LUM-38). Sign-up and reset mail: an address gets at most one code or link per 2 minutes (LUM-14, settled by the session).
-- **In the code (LUM-39, settled by the session on 19 December 2026, an assessment the owner can overturn).** Per client address: sign-up start and confirm 20 an hour together, web and app sign-in 60 in 10 minutes together, app token refresh 300 in 10 minutes (LUM-15), password reset request, reset confirm and password change 20 an hour together, and staff PIN sets (`setStaffPin`, PUT only) 60 in 10 minutes. Per address: 3 sign-up starts an hour and 3 reset requests in 15 minutes, answered with the same 200 and no work. The API sends at most 8 emails at once, at most 150 sign-up codes an hour, at most 150 other emails an hour (resets and account notices) and at most 60 invitations an hour. `createInvitation` has a budget per tenant besides: 20 invitations an hour, counted by the `invitation.create` audit entries, settled by the session on 20 December 2026 (LUM-16). The device routes have a budget each, per client address: `enrolDevice` 20 requests an hour and `refreshDeviceToken` 300 in 10 minutes, settled by the session on 20 December 2026 (LUM-45). An IPv6 client counts as its /48, and the aliases of one mailbox with a `+` suffix share one per-address budget. 72 starts a day give at most 76 wrong codes, so no third party can reach the 100 in 24 hours. `contract/auth.md`, "Operations", has the rules.
+- **In the code (LUM-39, settled by the session on 19 December 2026, an assessment the owner can overturn).** Per client address: sign-up start and confirm 20 an hour together, web and app sign-in 60 in 10 minutes together, app token refresh 300 in 10 minutes (LUM-15), password reset request, reset confirm and password change 20 an hour together, staff PIN sets (`setStaffPin`, PUT only) 60 in 10 minutes, and the OpenAPI document (`GET /openapi.json`, LUM-252) 30 in 10 minutes. Per address: 3 sign-up codes or notices an hour (a start that makes neither, or fails, is not counted, settled by the session on 23 December 2026, LUM-125) and 3 reset requests in 15 minutes, answered with the same 200 and no work. The API sends at most 8 emails at once, at most 150 sign-up codes an hour, at most 150 other emails an hour (resets and account notices), at most 60 invitations an hour and at most 30 set-up links for Lumio staff an hour, counted by the log and answered with 429 over that (LUM-170). `createInvitation` has a budget per tenant besides: 20 invitations an hour, counted by the `invitation.create` audit entries, settled by the session on 20 December 2026 (LUM-16). The device routes have a budget each, per client address: `enrolDevice` 20 requests an hour and `refreshDeviceToken` 300 in 10 minutes, settled by the session on 20 December 2026 (LUM-45). An IPv6 client counts as its /48, and the aliases of one mailbox with a `+` suffix share one per-address budget. 72 codes a day give at most 76 wrong codes, so no third party can reach the 100 in 24 hours. `contract/auth.md`, "Operations", has the rules.
 - **What waits on it.** Nothing in the API. The numbers are checked against real traffic after launch.

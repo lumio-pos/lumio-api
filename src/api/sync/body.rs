@@ -2,32 +2,40 @@
 // "DeviceOutletConfig, fields of this area", `docs/contract/staff.md`, "DeviceStaffProfile", and
 // `docs/contract/catalogue.md`, "What the sync pull carries for the catalogue").
 
+use std::collections::HashMap;
+
 use sea_orm::{
     ActiveEnum, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder,
-    QuerySelect, Select, Statement, prelude::Uuid, sea_query::Query,
+    QuerySelect, Select, Statement,
+    prelude::Uuid,
+    sea_query::{Expr, ExprTrait, Query},
 };
 use serde::Serialize;
 use serde_json::json;
 use utoipa::{ToSchema, openapi::Schema};
 
-use super::change::SyncEntityType;
+use super::{change::SyncEntityType, pull::ClientApp};
 use crate::{
     api::{
         bill_settings::{self, rate_text},
         business_day::{self, OutletTimeZone},
         categories::Category,
         discounts::Discount,
-        envelope::array_result,
+        envelope::{array_result, capped_array_result},
         error::{ApiError, database_error},
+        fields::stored_name,
         item_photos::{PhotoThumbnail, photo_rows, thumbnails_of, thumbnails_schema},
-        items::{group_ids_schema, groups_of_items},
+        items::{ItemSaleKind, group_ids_schema, groups_of_items},
         modifier_groups::deltas_of,
         outlets, printers,
         quantity::{self, IngredientQuantity, quantities_schema},
         receipt_settings::{self, PaperWidth},
+        recipe_versions,
+        refunds::create::LINES_MAX,
         roles::Role,
         shifts::{CashMovement, ShiftStatus, staff_names},
         staff::StaffLockState,
+        stock::cost_text,
         subscription::utc_text,
         tenders::{self, TenderKind},
     },
@@ -35,7 +43,7 @@ use crate::{
         TenantTx,
         entity::{
             cash_movement, category, discount, item, item_unavailable_outlet, modifier_group,
-            modifier_option, outlet, role, shift, staff,
+            modifier_option, outlet, refund, role, sale, shift, staff,
         },
     },
     photos::PhotoUrls,
@@ -48,6 +56,22 @@ pub(in crate::api) struct DeviceOutletConfig {
     /// Outlet name for the till header.
     #[schema(min_length = 1, max_length = 100, examples("Kopi Nusantara Pusat"))]
     name: String,
+    /// Street address of the outlet. A receipt prints `headerText`, not this. Null means none.
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 300,
+        examples("Jl. Pahlawan No. 12, Samarinda")
+    )]
+    address: Option<String>,
+    /// Phone number of the outlet. Null means none.
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 32,
+        examples("0541 123456")
+    )]
+    phone: Option<String>,
     #[schema(inline)]
     time_zone: OutletTimeZone,
     /// The latest saved value, as `HH:MM`. The till uses it only to restart its daily order sequence.
@@ -142,8 +166,16 @@ pub(in crate::api) struct DeviceStaffProfile {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1")
     )]
     role_id: String,
-    /// The PIN verifier. Null means no PIN is set, so the profile cannot sign in on a till.
-    #[schema(required = true, examples("pbkdf2-sha256$100000$c2FsdA$aGFzaA"))]
+    /// True when the profile works in every outlet of the tenant.
+    #[schema(examples(false))]
+    has_all_outlets: bool,
+    /// The PIN verifier: `pbkdf2-sha256$<iterations>$<salt>$<key>`, PBKDF2-HMAC-SHA256 over the 6 digits, with the 16-byte salt and the 32-byte key in padded base64. Null means no PIN is set, so the profile cannot sign in on a till.
+    #[schema(
+        required = true,
+        examples(
+            "pbkdf2-sha256$100000$AAECAwQFBgcICQoLDA0ODw==$NXPNhI1SFbpSCwK0pN4tp13JDC1L6Cwo+BTbNCuYgmY="
+        )
+    )]
     pin_verifier: Option<String>,
     #[schema(inline)]
     lock_state: StaffLockState,
@@ -171,7 +203,7 @@ pub(in crate::api) struct DeviceItem {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01")
     )]
     category_id: Option<String>,
-    /// The one barcode of the item. Null means none.
+    /// The one barcode of the item. Null means none. After a barcode moved from one item to another, two items of the till can hold it until the next page or the next pull, so the till keeps no unique rule on it.
     #[schema(
         required = true,
         min_length = 1,
@@ -192,6 +224,8 @@ pub(in crate::api) struct DeviceItem {
     /// True when PBJT applies to the item.
     #[schema(examples(true))]
     is_taxed: bool,
+    #[schema(inline)]
+    sale_kind: ItemSaleKind,
     /// Always true: an archived item is sent as a delete.
     #[schema(examples(true))]
     is_active: bool,
@@ -207,6 +241,53 @@ pub(in crate::api) struct DeviceItem {
     current_recipe_version_id: Option<String>,
     #[schema(schema_with = item_thumbnails_schema)]
     thumbnails: Vec<PhotoThumbnail>,
+    /// The typed cost of one unit, with the rules of `costAmount` in `Item`. It is not the moving average of an outlet. Null means it is unknown. Only the desktop cashier gets the field, and shows it to staff whose role has `costs.view`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(
+        value_type = Option<String>,
+        required = false,
+        pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$",
+        examples("2800")
+    )]
+    cost_amount: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(schema_with = item_recipe_schema)]
+    recipe_lines: Option<Vec<IngredientQuantity>>,
+}
+
+fn item_recipe_schema() -> Schema {
+    quantities_schema(
+        "The lines of the recipe that `currentRecipeVersionId` names, in ascending order of `ingredientId`. Empty means the item has no recipe. A line may name an ingredient that is switched off, which the device does not hold. Only the desktop cashier gets the field.",
+    )
+}
+
+/// An ingredient that is on, which recipes and modifier options name. Only the desktop cashier gets it.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct DeviceIngredient {
+    /// Id of the ingredient, which is an item id.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f11")
+    )]
+    id: String,
+    /// Name of the ingredient.
+    #[schema(min_length = 1, max_length = 120, examples("Sugar"))]
+    name: String,
+    /// The unit that the amounts of recipes are in.
+    #[schema(min_length = 1, max_length = 16, examples("gram"))]
+    unit: String,
+    /// True when the ingredient keeps its own stock level.
+    #[schema(examples(true))]
+    is_stocked: bool,
+    /// The typed cost of one unit, with the rules of `costAmount` in `Item`. It is not the moving average of an outlet. Null means it is unknown.
+    #[schema(
+        required = true,
+        pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$",
+        examples("14.5")
+    )]
+    cost_amount: Option<String>,
 }
 
 fn item_thumbnails_schema() -> Schema {
@@ -286,6 +367,56 @@ fn modifier_deltas_schema() -> Schema {
     )
 }
 
+/// A refund of a sale that this device made, so the till knows what is left of each line.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct DeviceSaleRefund {
+    /// Id of the refund.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001")
+    )]
+    id: String,
+    /// The sale refunded.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01")
+    )]
+    sale_id: String,
+    /// When the refund was made, in UTC: the server clock for `createRefund`, and the till clock for one that a till pushed.
+    #[schema(format = DateTime, examples("2026-12-21T09:30:00.000Z"))]
+    created_at: String,
+    #[schema(schema_with = sale_refund_lines_schema)]
+    lines: Vec<DeviceSaleRefundLine>,
+}
+
+/// One line of a refund of a sale that this device made.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct DeviceSaleRefundLine {
+    /// The line of the sale.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01")
+    )]
+    sale_line_id: String,
+    /// The units that the refund took back. The refunds of a line can add up to more than was sold, and then nothing is left of it.
+    #[schema(format = Int32, minimum = 1, examples(1))]
+    quantity: i32,
+}
+
+fn sale_refund_lines_schema() -> Schema {
+    capped_array_result(
+        "DeviceSaleRefundLine",
+        "The lines refunded, in the order of the receipt.",
+        json!([{"saleLineId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01", "quantity": 1}]),
+        LINES_MAX,
+    )
+}
+
 /// The body of one pulled record.
 pub(super) enum Body {
     Outlet(DeviceOutletConfig),
@@ -297,10 +428,13 @@ pub(super) enum Body {
     ModifierGroup(DeviceModifierGroup),
     Modifier(DeviceModifier),
     CashRefund(CashMovement),
+    Ingredient(DeviceIngredient),
+    SaleRefund(DeviceSaleRefund),
 }
 
 /// The device that pulls, which decides what it may see.
 pub(super) struct Puller {
+    pub(super) app: ClientApp,
     pub(super) device_id: Uuid,
     pub(super) outlet_id: Uuid,
     pub(super) device_letter: String,
@@ -335,6 +469,11 @@ pub(super) async fn load(
         SyncEntityType::ModifierGroup => modifier_groups(tx, which).await,
         SyncEntityType::Modifier => modifiers(tx, which).await,
         SyncEntityType::CashRefund => cash_refunds(tx, puller, which).await,
+        SyncEntityType::Ingredient => match puller.app {
+            ClientApp::CashierDesktop => ingredients(tx, which).await,
+            ClientApp::CashierAndroid => Ok(Vec::new()),
+        },
+        SyncEntityType::SaleRefund => sale_refunds(tx, puller, which).await,
     }
 }
 
@@ -371,6 +510,8 @@ async fn outlet_config(
         row.id,
         Body::Outlet(DeviceOutletConfig {
             name: row.name,
+            address: row.address,
+            phone: row.phone,
             time_zone: schedule.zone,
             business_day_cutoff: business_day::cutoff_text(schedule.cutoff),
             business_day_effective_from: changes.get(&row.id).copied().map(utc_text),
@@ -484,6 +625,19 @@ async fn items(
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
     let mut groups = groups_of_items(tx, &ids).await?;
     let photos = photo_rows(tx, &ids).await?;
+    // Only the desktop gets the recipes, so None for Android.
+    let mut recipes = match puller.app {
+        ClientApp::CashierDesktop => Some(
+            recipe_versions::lines_of(
+                tx,
+                rows.iter()
+                    .filter_map(|row| row.current_recipe_version_id)
+                    .collect(),
+            )
+            .await?,
+        ),
+        ClientApp::CashierAndroid => None,
+    };
     rows.into_iter()
         .map(|row| {
             let group_ids = groups.remove(&row.id).unwrap_or_default();
@@ -491,12 +645,43 @@ async fn items(
                 (Some(photo), Some(urls)) => thumbnails_of(photo, urls),
                 _ => Vec::new(),
             };
+            let recipe = recipes.as_mut().map(|by_version| {
+                row.current_recipe_version_id
+                    .and_then(|id| by_version.remove(&id))
+                    .unwrap_or_default()
+            });
             Ok((
                 row.id,
-                Body::Item(DeviceItem::new(row, &group_ids, thumbnails)?),
+                Body::Item(DeviceItem::new(row, &group_ids, thumbnails, recipe)?),
             ))
         })
         .collect()
+}
+
+// Every active ingredient of the tenant goes to the desktop, whichever outlet sells the items that
+// use it.
+async fn ingredients(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    let select = item::Entity::find()
+        .filter(item::Column::IsActive.eq(true))
+        .filter(item::Column::IsIngredient.eq(true));
+    Ok(pick(select, item::Column::Id, which)
+        .all(tx)
+        .await
+        .map_err(database_error)?
+        .into_iter()
+        .map(|row| {
+            (
+                row.id,
+                Body::Ingredient(DeviceIngredient {
+                    id: row.id.to_string(),
+                    name: row.name,
+                    unit: row.unit,
+                    is_stocked: row.is_stocked,
+                    cost_amount: row.cost_e4.map(|e4| cost_text(e4.into())),
+                }),
+            )
+        })
+        .collect())
 }
 
 // Every active group of the tenant goes to every device. One that is archived is not loaded, so
@@ -592,12 +777,88 @@ async fn cash_refunds(
         .collect()
 }
 
+// A refund of a sale of the outlet goes to the device that made the sale, whoever refunded and by
+// any tender. For every other device the pull drops its change. A page of a full download holds only
+// the refunds of the sales of the last 14 days, and a page of changes holds those of older sales too.
+async fn sale_refunds(
+    tx: &TenantTx,
+    puller: &Puller,
+    which: Which<'_>,
+) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    let mut sales = Query::select()
+        .column(sale::Column::Id)
+        .from(sale::Entity)
+        .and_where(sale::Column::DeviceId.eq(puller.device_id))
+        .and_where(sale::Column::OutletId.eq(puller.outlet_id))
+        .to_owned();
+    if matches!(which, Which::After { .. }) {
+        sales.and_where(
+            Expr::col(sale::Column::SoldAt).gt(Expr::cust("now() - interval '14 days'")),
+        );
+    }
+    let select = refund::Entity::find().filter(refund::Column::SaleId.in_subquery(sales));
+    let rows = pick(select, refund::Column::Id, which)
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    let mut lines = sale_refund_lines(tx, rows.iter().map(|row| row.id).collect()).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.id,
+                Body::SaleRefund(DeviceSaleRefund {
+                    id: row.id.to_string(),
+                    sale_id: row.sale_id.to_string(),
+                    created_at: utc_text(row.created_at),
+                    lines: lines.remove(&row.id).unwrap_or_default(),
+                }),
+            )
+        })
+        .collect())
+}
+
+// The lines of each of the refunds, in the order of the receipt.
+async fn sale_refund_lines(
+    tx: &TenantTx,
+    refund_ids: Vec<Uuid>,
+) -> Result<HashMap<Uuid, Vec<DeviceSaleRefundLine>>, ApiError> {
+    let rows = tx
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select r.refund_id, r.sale_line_id, r.quantity
+             from refund_line r
+             join sale_line l
+                 on l.tenant_id = r.tenant_id and l.sale_id = r.sale_id and l.id = r.sale_line_id
+             where r.tenant_id = $1 and r.refund_id = any($2)
+             order by l.position, l.id",
+            [tx.tenant_id().into(), refund_ids.into()],
+        ))
+        .await
+        .map_err(database_error)?;
+    let mut lines: HashMap<Uuid, Vec<DeviceSaleRefundLine>> = HashMap::new();
+    for row in &rows {
+        let refund_id = row.try_get("", "refund_id").map_err(database_error)?;
+        let sale_line_id: Uuid = row.try_get("", "sale_line_id").map_err(database_error)?;
+        lines
+            .entry(refund_id)
+            .or_default()
+            .push(DeviceSaleRefundLine {
+                sale_line_id: sale_line_id.to_string(),
+                quantity: row.try_get("", "quantity").map_err(database_error)?,
+            });
+    }
+    Ok(lines)
+}
+
 impl DeviceItem {
-    // `group_ids` are the groups of the item in display order.
+    // `group_ids` are the groups of the item in display order, and `recipe` is None for an app
+    // that gets no recipe and no cost.
     fn new(
         row: item::Model,
         group_ids: &[Uuid],
         thumbnails: Vec<PhotoThumbnail>,
+        recipe: Option<Vec<(Uuid, i64)>>,
     ) -> Result<Self, ApiError> {
         // The table holds a price for every item that is not an ingredient.
         let price = row.price.ok_or_else(|| {
@@ -613,10 +874,15 @@ impl DeviceItem {
             unit: row.unit,
             is_stocked: row.is_stocked,
             is_taxed: row.is_taxed,
+            sale_kind: stored_name("sale kind", &row.sale_kind)?,
             is_active: row.is_active,
             modifier_group_ids: group_ids.iter().map(Uuid::to_string).collect(),
             current_recipe_version_id: row.current_recipe_version_id.map(|id| id.to_string()),
             thumbnails,
+            cost_amount: recipe
+                .is_some()
+                .then(|| row.cost_e4.map(|e4| cost_text(e4.into()))),
+            recipe_lines: recipe.map(|lines| quantity::lines(&lines)),
         })
     }
 }
@@ -628,7 +894,8 @@ async fn staff_profiles(
     puller: &Puller,
     which: Which<'_>,
 ) -> Result<Vec<(Uuid, Body)>, ApiError> {
-    const SELECT: &str = "select s.id, s.name, s.role_id, s.pin_verifier, s.lock_state
+    const SELECT: &str = "select s.id, s.name, s.role_id, s.has_all_outlets, s.pin_verifier,
+                s.lock_state
          from staff s
          where s.deactivated_at is null
            and (s.has_all_outlets or exists (
@@ -666,6 +933,7 @@ async fn staff_profiles(
                         .try_get::<Uuid>("", "role_id")
                         .map_err(database_error)?
                         .to_string(),
+                    has_all_outlets: row.try_get("", "has_all_outlets").map_err(database_error)?,
                     pin_verifier: row.try_get("", "pin_verifier").map_err(database_error)?,
                     lock_state: lock_state.into(),
                 }),

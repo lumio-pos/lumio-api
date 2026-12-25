@@ -17,9 +17,10 @@ use utoipa::{ToSchema, openapi::Schema};
 
 use super::{
     envelope::array_result,
-    error::{ApiError, database_error},
+    error::{ApiError, database_error, internal},
     fields::stored_name,
     principal::{AnyPrincipal, UserOrDevice, user_or_device},
+    shifts::{device_names, staff_names},
     stock::Costs,
 };
 use crate::{
@@ -38,8 +39,8 @@ pub(super) mod list;
 ///
 /// - `unknown_reference`: the sale names an item, a tender, a staff member or a shift that the server does not know, or a shift of another till.
 /// - `receipt_number_reused`: another sale of the same till has this receipt number already.
-/// - `totals_mismatch`: the amounts of the sale do not add up. The server adds up what the till sent and never works out a price or a tax itself. It is also set when the stock the sale takes out is more than the stock records can hold, and then the sale takes no stock out.
-/// - `staff_lacked_permission`: the role of the staff member lacks a permission the sale needed, such as selling or giving a manual discount.
+/// - `totals_mismatch`: the amounts of the sale do not add up. The server adds up what the till sent and never works out a price or a tax itself. It is also set when the stock the sale takes out, or the cost of a line, is more than the records can hold, and then the sale takes no stock out and has no costs.
+/// - `staff_lacked_permission`: the role of the staff member lacks a permission the sale needed, such as selling or giving a manual discount. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.
 /// - `clock_out_of_range`: the time the till gave for the sale is more than 5 minutes after the server received it, or more than 7 days before.
 // Declared in alphabetical order, so a set of them is stored in the order that the flags of a shift
 // are stored in.
@@ -132,7 +133,7 @@ impl SaleCaller {
         }
     }
 
-    /// A device never sees a cost (`docs/contract/conventions.md`, "Cost fields").
+    /// A device sees no cost of a sale (`docs/contract/conventions.md`, "Cost fields").
     fn costs(&self) -> Costs {
         match self {
             Self::User(principal) => Costs::of(&principal.session),
@@ -178,6 +179,30 @@ fn flags_of(row: &sale::Model) -> Result<Vec<SaleFlag>, ApiError> {
         .map(|name| stored_name("sale flag", name))
         .collect::<Result<_, _>>()?;
     Ok(flags.into_iter().collect())
+}
+
+// The names of the tills and the staff members of sales as they are now, one query each for a page.
+struct SaleNames {
+    devices: HashMap<Uuid, String>,
+    staff: HashMap<Uuid, String>,
+}
+
+impl SaleNames {
+    async fn of(tx: &TenantTx, rows: &[sale::Model]) -> Result<Self, ApiError> {
+        Ok(Self {
+            devices: device_names(tx, rows.iter().map(|row| row.device_id)).await?,
+            staff: staff_names(tx, rows.iter().map(|row| row.staff_id)).await?,
+        })
+    }
+
+    // A sale comes from an enrolled till and a till is never deleted, unlike the staff id, which is
+    // whatever the till sent.
+    fn device(&self, row: &sale::Model) -> Result<String, ApiError> {
+        self.devices
+            .get(&row.device_id)
+            .cloned()
+            .ok_or_else(|| internal("device", &row.device_id.to_string()))
+    }
 }
 
 async fn tenders_of(

@@ -137,7 +137,7 @@ async fn the_first_pull_is_a_full_download_of_what_the_device_may_see() {
     assert_eq!(result["reset"], true);
     assert_eq!(result["hasMore"], false);
     assert!(
-        result["nextCursor"].as_str().unwrap().starts_with("v6."),
+        result["nextCursor"].as_str().unwrap().starts_with("v8."),
         "{result}"
     );
     let mut local = Local::default();
@@ -154,6 +154,8 @@ async fn the_first_pull_is_a_full_download_of_what_the_device_may_see() {
 
     let outlet = local.body("outlet", &id(1));
     assert_eq!(outlet["name"], "Kedai 1");
+    assert_eq!(outlet["address"], Value::Null);
+    assert_eq!(outlet["phone"], Value::Null);
     assert_eq!(outlet["timeZone"], "Asia/Jakarta");
     assert_eq!(outlet["businessDayCutoff"], "00:00");
     assert_eq!(outlet["businessDayEffectiveFrom"], Value::Null);
@@ -167,13 +169,15 @@ async fn the_first_pull_is_a_full_download_of_what_the_device_may_see() {
     assert_eq!(outlet["isTaxInclusive"], false);
     assert_eq!(
         outlet["tenders"],
-        json!([{"id": cash, "kind": "cash", "name": "Cash"}])
+        json!([{"id": cash, "kind": "cash", "name": "Tunai"}])
     );
 
     let with_pin = local.body("staff_profile", &id(10));
     assert_eq!(with_pin["name"], "Profile 10");
     assert_eq!(with_pin["roleId"], s.cashier);
     assert_eq!(with_pin["lockState"], "none");
+    assert_eq!(with_pin["hasAllOutlets"], false);
+    assert_eq!(local.body("staff_profile", &id(12))["hasAllOutlets"], true);
     assert!(
         with_pin["pinVerifier"].as_str().unwrap().len() > 20,
         "{with_pin}"
@@ -543,6 +547,66 @@ async fn a_cursor_behind_the_purge_gets_a_full_download() {
         ok(&s.f.pull(&s.till, Some(&ahead_cursor), 500).await)["reset"],
         false
     );
+}
+
+// A restore sets the counter of the tenant back, so a till that pulled before it holds a cursor that
+// later changes pass. `db/after_restore.sql` puts the counter far ahead, so that cursor resets.
+#[tokio::test]
+async fn a_cursor_from_before_a_restore_gets_a_full_download_once_the_counter_passes_it() {
+    let mut s = shop().await;
+    let restored: i64 = s.f.scalar("select v from tenant_change_seq").await;
+    for number in 20..23 {
+        s.f.create_profile(&s.owner, number, &s.cashier, &[1]).await;
+    }
+    let mut till = Local::default();
+    till.sync(&s.f, &s.till, 500).await;
+    let cursor = till.cursor.clone().unwrap();
+
+    s.f.run(&format!(
+        "update tenant_change_seq set v = {restored};
+         delete from sync_change where version > {restored}"
+    ))
+    .await;
+    s.f.run(include_str!("../../db/after_restore.sql")).await;
+    for number in 30..34 {
+        s.f.create_profile(&s.owner, number, &s.cashier, &[1]).await;
+    }
+
+    let result = ok(&s.f.pull(&s.till, Some(&cursor), 500).await).clone();
+    assert_eq!(result["reset"], true);
+    till.apply(&result);
+    assert!(till.ids("staff_profile").contains(&id(33)));
+    assert_eq!(
+        ok(&s.f.pull(&s.till, till.cursor.as_deref(), 500).await)["reset"],
+        false
+    );
+}
+
+// The file also reaches a tenant that has no counter row, and a second restore moves the counter
+// ahead again.
+#[tokio::test]
+async fn the_file_for_after_a_restore_moves_every_tenant_ahead_each_time_it_runs() {
+    let mut s = shop().await;
+    s.f.run("delete from tenant_change_seq").await;
+    let counters = "select string_agg(v || '/' || purged_through, ',') from tenant_change_seq";
+    for expected in ["1000000/1000000", "2000000/2000000"] {
+        s.f.run(include_str!("../../db/after_restore.sql")).await;
+        assert_eq!(s.f.scalar::<String>(counters).await, expected);
+    }
+    // The counter still counts on from there.
+    s.f.create_profile(&s.owner, 20, &s.cashier, &[1]).await;
+    assert_eq!(s.f.scalar::<String>(counters).await, "2000001/2000000");
+}
+
+// A tenant writes the invoice number in its bank transfer, and `lumio-admin` finds the invoice by
+// that number alone.
+#[tokio::test]
+async fn the_file_for_after_a_restore_moves_the_invoice_numbers_ahead() {
+    let mut s = shop().await;
+    let next = "select nextval('invoice_number_seq')";
+    let seen: i64 = s.f.scalar(next).await;
+    s.f.run(include_str!("../../db/after_restore.sql")).await;
+    assert!(s.f.scalar::<i64>(next).await >= seen + 10_000);
 }
 
 // Writers that run while a till pulls, one of them rolled back, and a profile write and a role
@@ -935,25 +999,28 @@ async fn a_cursor_the_server_does_not_accept_starts_a_full_download() {
     let epoch = &s.till.device.epoch;
     let other_print = good.replacen(&fingerprint, "00000000", 1);
     let other_epoch = good.replacen(epoch, &id(77), 1);
-    let beyond = format!("v6.{fingerprint}.{epoch}.c.{ahead}");
+    let beyond = format!("v8.{fingerprint}.{epoch}.c.{ahead}");
     for cursor in [
         "garbage".to_owned(),
         String::new(),
-        "v6".to_owned(),
-        // The prefix before the cash refunds, the one before the item body gained its thumbnails,
-        // the one before it its groups and its recipe, the one before it the receipt settings and
-        // the printers, and the one before it the rate and the tenders.
-        good.replacen("v6", "v5", 1),
-        good.replacen("v6", "v4", 1),
-        good.replacen("v6", "v3", 1),
-        good.replacen("v6", "v2", 1),
-        good.replacen("v6", "v1", 1),
+        "v8".to_owned(),
+        // The prefix before the refunds of the sales of a till, the one before the item body gained
+        // its sale kind, the one before the cash refunds, the one before the item body gained its
+        // thumbnails, the one before it its groups and its recipe, the one before it the receipt
+        // settings and the printers, and the one before it the rate and the tenders.
+        good.replacen("v8", "v7", 1),
+        good.replacen("v8", "v6", 1),
+        good.replacen("v8", "v5", 1),
+        good.replacen("v8", "v4", 1),
+        good.replacen("v8", "v3", 1),
+        good.replacen("v8", "v2", 1),
+        good.replacen("v8", "v1", 1),
         other_print,
         other_epoch,
         beyond,
-        format!("v6.{fingerprint}.{epoch}.c.-1"),
-        format!("v6.{fingerprint}.{epoch}.s.1.role.not-a-uuid"),
-        format!("v6.{fingerprint}.{epoch}.s.{ahead}.role.{}", id(1)),
+        format!("v8.{fingerprint}.{epoch}.c.-1"),
+        format!("v8.{fingerprint}.{epoch}.s.1.role.not-a-uuid"),
+        format!("v8.{fingerprint}.{epoch}.s.{ahead}.role.{}", id(1)),
     ] {
         let reply = s.f.pull(&s.till, Some(&cursor), 500).await;
         let result = ok(&reply);

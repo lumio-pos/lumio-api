@@ -300,7 +300,7 @@ impl Device {
         })
     }
 
-    // A refresh token works once, so this is safe only between the pushes of one device.
+    // A refresh ends the access token, so this is safe only between the pushes of one device.
     async fn renew(&mut self, http: &Client, base: &str) -> Result<(), LoadError> {
         let proof = sign(
             self.key,

@@ -1,6 +1,7 @@
 // The operations `shift.open`, `shift.close` and `cash_movement.create`: a till opens a shift, takes
 // cash in and out of the drawer and closes it (`docs/contract/shifts-till-close.md`, "Sync
-// operations and payloads").
+// operations and payloads"). Also what a `refund.create` does to its shift when the server cannot
+// store the refund.
 //
 // These are facts that already happened, so an operation is never quarantined for a payload
 // problem the server can still store: it is applied, and the shift gets a flag. Only an operation
@@ -18,10 +19,19 @@ use utoipa::ToSchema;
 
 use super::{
     ingest::Effect,
+    instant::{CLOCK_AHEAD, CLOCK_BEHIND},
     push::{Reader, Refusal, SyncOperationFlag},
+    refund::PushedRefund,
 };
 use crate::{
-    api::shifts::{MAX_AMOUNT, NOTE_MAX, ShiftCloseSource, ShiftFlag, ShiftStatus},
+    api::{
+        refunds::write::pay_cash,
+        shifts::{
+            CashMovementReason, MAX_AMOUNT, NOTE_MAX, ShiftCloseSource, ShiftFlag, ShiftStatus,
+            movement_reason,
+        },
+        stock,
+    },
     audit::{self, Actor},
     db::TenantTx,
     permission::{Permission, role_holds},
@@ -34,10 +44,6 @@ pub(super) const OPEN_FIELD: &str = "shiftOpen";
 pub(super) const CLOSE_FIELD: &str = "shiftClose";
 pub(super) const MOVEMENT_FIELD: &str = "cashMovementCreate";
 
-// A till clock that runs a little ahead of the server is normal, and one that is older than the
-// lock of an offline till is wrong.
-const CLOCK_AHEAD: &str = "5 minutes";
-const CLOCK_BEHIND: &str = "7 days";
 // The most the server stores of a note. A note longer than that is a payload the server cannot
 // read, because a megabyte of text would sit in every movement page. The note a till is meant to
 // send is `NOTE_MAX`.
@@ -80,7 +86,7 @@ pub(in crate::api) struct ShiftOpenPayload {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10")
     )]
     shift_id: String,
-    /// The till clock when the shift was opened, in UTC.
+    /// The till clock when the shift was opened, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     opened_at: String,
     /// The staff member who opened the shift.
@@ -106,7 +112,7 @@ pub(in crate::api) struct ShiftClosePayload {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10")
     )]
     shift_id: String,
-    /// The till clock when the shift was closed, in UTC.
+    /// The till clock when the shift was closed, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation.
     #[schema(format = DateTime, examples("2026-12-20T17:00:00.000Z"))]
     closed_at: String,
     /// The staff member who closed the shift.
@@ -144,10 +150,13 @@ pub(in crate::api) struct CashMovementCreatePayload {
     /// The amount in rupiah, positive, up to 10000000000000. The kind gives the direction. A number below 1 is kept as sent and flags the shift `value_out_of_range`.
     #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(10_000))]
     amount: i64,
-    /// The reason the cashier typed, 1 to 200 characters, up to 1000 characters kept. A note that is empty, blank, over 200 characters or holds a control character is kept as sent and flags the shift `value_out_of_range`.
+    /// The text the cashier typed, 1 to 200 characters, up to 1000 characters kept. A note that is empty, blank, over 200 characters or holds a control character is kept as sent and flags the shift `value_out_of_range`.
     #[schema(max_length = 1000, examples("Change for the parking attendant"))]
     note: String,
-    /// The till clock when the movement was made, in UTC.
+    // Any JSON value, because a label must never quarantine cash.
+    #[schema(schema_with = movement_reason)]
+    reason: Option<Value>,
+    /// The till clock when the movement was made, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation.
     #[schema(format = DateTime, examples("2026-12-20T10:15:00.000Z"))]
     created_at: String,
     /// The staff member who was signed in.
@@ -207,6 +216,8 @@ pub(super) struct CashMovementCreate {
     kind: CashMovementPayloadKind,
     amount: i64,
     note: String,
+    reason: Option<CashMovementReason>,
+    reason_unknown: bool,
     created_at: String,
     created_by: Uuid,
 }
@@ -258,12 +269,19 @@ impl CashMovementCreatePayload {
         if payload.note.contains('\0') || payload.note.chars().count() > NOTE_STORE_MAX {
             return Err(reader.refuse(Some("note")));
         }
+        let reason = payload
+            .reason
+            .as_ref()
+            .filter(|reason| reason.is_string())
+            .and_then(|reason| CashMovementReason::deserialize(reason).ok());
         Ok(CashMovementCreate {
             movement_id,
             shift_id,
             kind: payload.kind,
             amount,
             note: payload.note,
+            reason,
+            reason_unknown: payload.reason.is_some() && reason.is_none(),
             created_at: reader.instant(payload.created_at, "createdAt")?,
             created_by: reader.uuid(&payload.created_by_staff_id, "createdByStaffId")?,
         })
@@ -278,6 +296,7 @@ impl CashMovementCreate {
             "kind": self.kind.name(),
             "amount": self.amount,
             "note": self.note,
+            "reason": self.reason.map(CashMovementReason::name),
             "createdAt": self.created_at,
             "createdByStaffId": self.created_by.to_string(),
         })
@@ -488,7 +507,8 @@ async fn raise(tx: &TenantTx, shift_id: Uuid, raised: &Raised) -> Result<(), DbE
     Ok(())
 }
 
-// The operation as the server read it, for a close or a movement that names no known shift.
+// The operation as the server read it, for a close, a movement or a refund that names no known
+// shift, and for a refund that cannot be stored.
 async fn keep_orphan(
     tx: &TenantTx,
     device_id: Uuid,
@@ -583,6 +603,8 @@ pub(super) async fn open(
         .query_one_raw(statement(
             "select coalesce(sum(amount) filter (where kind = 'pay_in'), 0)::bigint as pay_ins,
                     coalesce(sum(amount) filter (where kind = 'pay_out'), 0)::bigint as pay_outs,
+                    coalesce(sum(amount) filter (where kind = 'cash_refund'), 0)::bigint
+                        as cash_refunds,
                     coalesce(bool_or(amount < 1
                                      or char_length(note) not between 1 and $3
                                      or note ~ $4)
@@ -614,9 +636,9 @@ pub(super) async fn open(
         .execute_raw(statement(
             "insert into shift
                  (tenant_id, id, outlet_id, device_id, business_date, opened_at, opened_by,
-                  opening_float, pay_ins, pay_outs, cash_sales, flags, flag_reasons)
+                  opening_float, pay_ins, pay_outs, cash_refunds, cash_sales, flags, flag_reasons)
              values ($1, $2, $3, $4, business_date($5::timestamptz, $3), $5::timestamptz, $6, $7,
-                     $8, $9, $10, $11::text[], $12::text[])
+                     $8, $9, $10, $11, $12::text[], $13::text[])
              on conflict (tenant_id, id) do nothing",
             [
                 tx.tenant_id().into(),
@@ -628,6 +650,7 @@ pub(super) async fn open(
                 open.opening_float.into(),
                 earlier.try_get::<i64>("", "pay_ins")?.into(),
                 earlier.try_get::<i64>("", "pay_outs")?.into(),
+                earlier.try_get::<i64>("", "cash_refunds")?.into(),
                 earlier.try_get::<i64>("", "cash_sales")?.into(),
                 raised.flag_names().into(),
                 raised.reason_codes().into(),
@@ -680,7 +703,7 @@ pub(super) async fn close(
     lock_shift(tx, close.shift_id).await?;
     let held = tx
         .query_one_raw(statement(
-            "select status, close_source,
+            "select status, close_source, outlet_id,
                     coalesce(close_source = $7 and device_id = $3
                              and closed_at = $4::timestamptz and closed_by = $5
                              and counted_cash = $6, false) as repeat
@@ -723,7 +746,7 @@ pub(super) async fn close(
     // The count of a close that lost to the first one is not applied.
     let apply = !closed || source.as_deref() == Some(ShiftCloseSource::BackOffice.name());
     let mut after = close.payload();
-    match &status {
+    match &held {
         None => {
             raised.flag_for(ShiftFlag::UnknownReference, FlagReason::ShiftUnknown);
             keep_orphan(
@@ -737,7 +760,9 @@ pub(super) async fn close(
             )
             .await?;
         }
-        Some(_) => {
+        Some(row) => {
+            // The till may have moved since it opened the shift.
+            let shift_outlet: Uuid = row.try_get("", "outlet_id")?;
             if closed {
                 raised.flag(ShiftFlag::OpsAfterClose);
             }
@@ -761,7 +786,7 @@ pub(super) async fn close(
                 // A repeat, a second close and the close of a shift that a manager closed are
                 // not the first close, so each shift raises the alert at most once.
                 if !closed {
-                    push::enqueue(tx, PushAlertType::ShiftClosed, outlet_id).await?;
+                    push::enqueue(tx, PushAlertType::ShiftClosed, shift_outlet).await?;
                 }
             }
             raise(tx, close.shift_id, &raised).await?;
@@ -804,8 +829,8 @@ pub(super) async fn movement(
     let inserted = tx
         .execute_raw(statement(
             "insert into cash_movement
-                 (tenant_id, id, shift_id, kind, amount, note, created_by, created_at)
-             values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)
+                 (tenant_id, id, shift_id, kind, amount, note, created_by, created_at, reason)
+             values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9)
              on conflict (tenant_id, id) do nothing",
             [
                 tx.tenant_id().into(),
@@ -816,6 +841,7 @@ pub(super) async fn movement(
                 movement.note.clone().into(),
                 movement.created_by.into(),
                 movement.created_at.clone().into(),
+                movement.reason.map(CashMovementReason::name).into(),
             ],
         ))
         .await?
@@ -849,7 +875,7 @@ pub(super) async fn movement(
         &mut raised,
     )
     .await?;
-    if movement.amount < 1 || !note_in_range(&movement.note) {
+    if movement.amount < 1 || !note_in_range(&movement.note) || movement.reason_unknown {
         raised.flag_for(ShiftFlag::ValueOutOfRange, FlagReason::ValueOutOfRange);
     }
     match status.as_deref() {
@@ -899,6 +925,128 @@ pub(super) async fn movement(
     )
     .await?;
     Ok(applied(raised))
+}
+
+/// Applies a `refund.create` that the server cannot store as a refund, because it does not know the
+/// sale, a line, the tender or the staff member. The cash counts in the shift, and the operation is
+/// kept. The till sends the refund again, and one that is kept already with the same cash changes
+/// nothing.
+pub(super) async fn refund_cash(
+    tx: &TenantTx,
+    device_id: Uuid,
+    outlet_id: Uuid,
+    op_id: Uuid,
+    refund: &PushedRefund,
+    closed: bool,
+    clock: &stock::Clock,
+) -> Result<Effect, DbErr> {
+    let mut raised = Raised::default();
+    raised.flag(ShiftFlag::UnknownReference);
+    match kept_refund(tx, refund).await? {
+        Some(true) => return Ok(applied(raised)),
+        Some(false) => return Ok(Effect::Clash),
+        None => {}
+    }
+    let refund_id = refund.values.id;
+    let cash = refund.cash();
+    if cash > 0 && !pay_cash(tx, refund_id, refund.shift_id, cash, refund.staff_id, clock).await? {
+        return Ok(Effect::Clash);
+    }
+    let known = check(
+        tx,
+        refund.staff_id,
+        Permission::SalesRefund,
+        &refund.refunded_at,
+        &mut raised,
+    )
+    .await?;
+    if closed {
+        raised.flag(ShiftFlag::OpsAfterClose);
+    }
+    raise(tx, refund.shift_id, &raised).await?;
+    let mut payload = refund.payload();
+    keep_refund(tx, device_id, outlet_id, op_id, refund, &payload).await?;
+    payload["applied"] = json!(false);
+    audit::record(
+        tx,
+        actor(known, refund.staff_id, device_id),
+        "refund.create",
+        "refund",
+        refund_id,
+        None,
+        Some(raised.audited(payload)),
+    )
+    .await?;
+    Ok(applied(raised))
+}
+
+/// What a refund that was stored leaves on its shift. `closed` is none for a shift the server does
+/// not know, and then the operation is kept, once for each refund.
+pub(super) async fn mark_refund(
+    tx: &TenantTx,
+    device_id: Uuid,
+    outlet_id: Uuid,
+    op_id: Uuid,
+    refund: &PushedRefund,
+    closed: Option<bool>,
+) -> Result<(), DbErr> {
+    match closed {
+        Some(true) => {
+            let mut raised = Raised::default();
+            raised.flag(ShiftFlag::OpsAfterClose);
+            raise(tx, refund.shift_id, &raised).await
+        }
+        Some(false) => Ok(()),
+        None => {
+            if kept_refund(tx, refund).await?.is_none() {
+                let payload = refund.payload();
+                keep_refund(tx, device_id, outlet_id, op_id, refund, &payload).await?;
+            }
+            Ok(())
+        }
+    }
+}
+
+// Whether an operation of this refund is kept already, and with the same cash. Its other values
+// count nowhere until the refund is stored, and the operation that stores it brings its own.
+async fn kept_refund(tx: &TenantTx, refund: &PushedRefund) -> Result<Option<bool>, DbErr> {
+    tx.query_one_raw(statement(
+        "select coalesce((select amount from cash_movement where tenant_id = $1 and id = $3), 0)
+                    = $4 as same
+         from shift_orphan_op
+         where tenant_id = $1 and shift_id = $2 and op_type = 'refund.create'
+           and payload->>'id' = $3::text
+         limit 1",
+        [
+            tx.tenant_id().into(),
+            refund.shift_id.into(),
+            refund.values.id.into(),
+            refund.cash().into(),
+        ],
+    ))
+    .await?
+    .map(|row| row.try_get("", "same"))
+    .transpose()
+}
+
+async fn keep_refund(
+    tx: &TenantTx,
+    device_id: Uuid,
+    outlet_id: Uuid,
+    op_id: Uuid,
+    refund: &PushedRefund,
+    payload: &Value,
+) -> Result<(), DbErr> {
+    keep_orphan(
+        tx,
+        device_id,
+        outlet_id,
+        op_id,
+        refund.shift_id,
+        "refund.create",
+        payload,
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 // photo row never committed is removed by the cleanup job. The writers lock the item, then the
 // photo row, then the counter of the sync stamp, and the stamp is the last statement.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     Json,
@@ -21,15 +21,16 @@ use sea_orm::{
 };
 use serde::Serialize;
 use serde_json::json;
+use tokio::sync::Semaphore;
 use utoipa::{
     PartialSchema, ToSchema,
-    openapi::{
-        KnownFormat, ObjectBuilder, OneOfBuilder, Ref, RefOr, Schema, Type, schema::SchemaFormat,
-    },
+    openapi::{KnownFormat, ObjectBuilder, RefOr, Schema, Type, schema::SchemaFormat},
 };
 
 use super::{
-    envelope::{EmptySuccessBody, Meta, array_result, object_result, success_body},
+    envelope::{
+        EmptySuccessBody, Meta, array_result, nullable_result, object_result, success_body,
+    },
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
         TenantSettingWriteRefused, database_error, invalid_body, response_examples, response_type,
@@ -42,7 +43,7 @@ use super::{
     sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide},
 };
 use crate::{
-    audit::{self, Actor},
+    audit,
     db::{
         Database, TenantTx,
         entity::{item, item_photo, photo_blob_deletion},
@@ -50,14 +51,24 @@ use crate::{
     permission::Permission,
     photos::{
         InspectError, MAX_FILE_BYTES, PhotoFormat, PhotoStorage, PhotoUrls, THUMBNAIL_WIDTHS,
-        inspect, original_name, thumbnail_name, thumbnail_size,
+        inspect, original_name, strip_metadata, thumbnail_name, thumbnail_size,
     },
 };
 
 /// The body limit of `uploadItemPhoto`, above the largest file so that a file over the cap
-/// answers with its own message and not with the limit of the transport. The routes of JSON keep
-/// the default of axum.
+/// answers with its own message and not with the limit of the transport.
 pub(super) const ROUTE_BODY_LIMIT: usize = 6 * 1024 * 1024;
+/// Uploads that hold a file at once, over all of the process: at most 48 MiB of bodies.
+const UPLOADS_AT_ONCE: usize = 8;
+
+#[derive(Clone)]
+pub(super) struct UploadRoom(Arc<Semaphore>);
+
+impl UploadRoom {
+    pub(super) fn new() -> Self {
+        Self(Arc::new(Semaphore::new(UPLOADS_AT_ONCE)))
+    }
+}
 
 /// How far the thumbnails of a photo are.
 ///
@@ -172,14 +183,11 @@ fn photo_example() -> serde_json::Value {
 
 /// The `photo` of an `Item`: the photo, or null.
 pub(super) fn photo_schema() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name(ItemPhoto::name()))
-        .description(Some(
-            "The photo of the item and how far its thumbnails are. Null when the item has none, and also when the API has no photo storage set up.",
-        ))
-        .examples([photo_example()])
-        .into()
+    nullable_result(
+        ItemPhoto::name(),
+        "The photo of the item and how far its thumbnails are. Null when the item has none, and also when the API has no photo storage set up.",
+        photo_example(),
+    )
 }
 
 success_body!(
@@ -241,7 +249,7 @@ response_examples!(
 
 response_examples!(
     UploadPhotoUnavailable,
-    "The database cannot serve the request (`E-100004`), or the photo storage cannot take the file now or is not set up (`E-210019`). Nothing is stored.",
+    "The database cannot serve the request (`E-100004`), or the photo storage cannot take the file now or is not set up, or 8 other uploads are in progress (`E-210019`, and nothing is stored).",
     [
         (
             "databaseUnavailable",
@@ -373,7 +381,7 @@ async fn read_body(request: Request) -> Result<Bytes, Response> {
     operation_id = "uploadItemPhoto",
     tag = super::CATALOGUE_TAG,
     summary = "Upload the photo of an item",
-    description = "Stores the image in the body as the photo of the item and replaces the one it has. The body is the file itself, not multipart, and its `Content-Type` must be `image/jpeg`, `image/png` or `image/webp`. The file is at most 5 MiB and at most 8000 pixels on a side and 16 megapixels. The API reads the bytes to know the format, so a file that is a valid image of one of the three formats is accepted under a wrong `Content-Type`, and it is stored with the type of its bytes. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A content type that is not allowed answers 415 `E-210010`, a file over 5 MiB answers 413 `E-100006`, bytes that are not a readable image answer 400 `E-210011`, and an image that is too large answers 400 `E-210018`. An unknown item answers 404 `E-210009`. The answer has `status` `processing`: a background job makes the thumbnails within a few minutes, and the photo is then `ready`, or `failed` when the file cannot be decoded, which says to upload another. The item reaches the tills with its thumbnails at their next pull after the job ends, and until then they keep the thumbnails of the earlier photo. The file keeps a URL that never changes what it serves, and a new upload has new URLs. The photo that was replaced is deleted from the storage two hours later. When the photo storage is not set up or cannot take the file, the answer is 503 `E-210019` and nothing is stored. The write is recorded as `item_photo.upload`.",
+    description = "Stores the image in the body as the photo of the item and replaces the one it has. The body is the file itself, not multipart, and its `Content-Type` must be `image/jpeg`, `image/png` or `image/webp`. The file is at most 5 MiB and at most 8000 pixels on a side and 16 megapixels. The API reads the bytes to know the format, so a file that is a valid image of one of the three formats is accepted under a wrong `Content-Type`, and it is stored with the type of its bytes. The stored file is the upload without its metadata, such as the place and the camera in EXIF, XMP, IPTC and comments, and without any bytes after the image. The picture itself is not encoded again, and the colour profile and the orientation are kept. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A content type that is not allowed answers 415 `E-210010`, a file over 5 MiB answers 413 `E-100006` (from 6 MiB up the proxy refuses it with a 413 that has no body, so a client checks the size before it sends), bytes that are not a readable image answer 400 `E-210011`, and an image that is too large answers 400 `E-210018`. The API takes 8 uploads at once, and one more answers 503 `E-210019` before its body is read. An unknown item answers 404 `E-210009`. The answer has `status` `processing`: a background job makes the thumbnails within a few minutes, and the photo is then `ready`, or `failed` when the file cannot be decoded, which says to upload another. The item reaches the tills with its thumbnails at their next pull after the job ends, and until then they keep the thumbnails of the earlier photo. A till that pulls the item before that for another reason, such as a new price or a full download, gets it with no thumbnails until the job ends. The file keeps a URL that never changes what it serves, and a new upload has new URLs. The photo that was replaced is deleted from the storage two hours later. When the photo storage is not set up or cannot take the file, the answer is 503 `E-210019` and nothing is stored. The write is recorded as `item_photo.upload`.",
     params(("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")),
     request_body(
         description = "The image file, with its own `Content-Type`.",
@@ -400,6 +408,7 @@ pub(super) async fn upload_item_photo(
     principal: Principal,
     State(database): State<Database>,
     State(storage): State<Option<PhotoStorage>>,
+    State(room): State<UploadRoom>,
     Path(item_id): Path<String>,
     request: Request,
 ) -> Result<Json<ItemPhotoBody>, Response> {
@@ -408,14 +417,24 @@ pub(super) async fn upload_item_photo(
     let item_id = path_uuid(&item_id, "itemId")?;
     let storage = storage.ok_or(ApiError::PhotoStorageUnavailable)?;
     ensure_declared_type(request.headers())?;
-    let bytes = read_body(request).await?;
-    if bytes.len() > MAX_FILE_BYTES {
+    // Taken before the body is read and held to the end of the request.
+    let _room = room
+        .0
+        .try_acquire_owned()
+        .map_err(|_| ApiError::PhotoStorageUnavailable)?;
+    let upload = read_body(request).await?;
+    if upload.len() > MAX_FILE_BYTES {
         return Err(ApiError::PayloadTooLarge.into());
     }
-    let format = inspect(&bytes).map_err(|error| match error {
+    let format = inspect(&upload).map_err(|error| match error {
         InspectError::Unreadable => ApiError::PhotoUnreadable,
         InspectError::TooLarge => ApiError::PhotoTooLarge,
     })?;
+    // The file is served on a public URL, so where and with what it was taken does not go with it.
+    let bytes =
+        Bytes::from(strip_metadata(&upload, format).map_err(|_| ApiError::PhotoUnreadable)?);
+    // Not needed any more, and the calls to the database and the storage may take seconds.
+    drop(upload);
 
     let tenant_id = principal.session.tenant_id;
     let upload_id = reserve_upload(&database, tenant_id, item_id).await?;
@@ -428,7 +447,7 @@ pub(super) async fn upload_item_photo(
         )
         .await
         .map_err(|error| {
-            tracing::warn!(%error, %tenant_id, %item_id, %upload_id, "the photo was not stored");
+            tracing::error!(%error, %tenant_id, %item_id, %upload_id, "the photo was not stored");
             ApiError::PhotoStorageUnavailable
         })?;
     let row = publish_upload(
@@ -507,7 +526,7 @@ async fn publish_upload(
     .map_err(database_error)?;
     audit::record(
         &tx,
-        Actor::Staff(principal.session.staff_id),
+        principal.session.actor(),
         "item_photo.upload",
         "item",
         item_id,
@@ -587,7 +606,7 @@ pub(super) async fn delete_item_photo(
         remove_photo(&tx, &photo).await?;
         audit::record(
             &tx,
-            Actor::Staff(principal.session.staff_id),
+            principal.session.actor(),
             "item_photo.delete",
             "item",
             item_id,

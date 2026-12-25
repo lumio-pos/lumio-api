@@ -35,9 +35,10 @@ fn wrong_code(code: &str) -> &'static str {
 }
 
 // The names of `docs/contract/roles.md`, "Permission list", in the order of its table.
-const ALL_PERMISSIONS: [&str; 35] = [
+const ALL_PERMISSIONS: [&str; 37] = [
     "sales.sell",
     "sales.manual-discount",
+    "sales.manual-price",
     "sales.view",
     "sales.refund",
     "shifts.open",
@@ -60,6 +61,7 @@ const ALL_PERMISSIONS: [&str; 35] = [
     "printers.manage",
     "reports.view",
     "reports.export",
+    "expenses.manage",
     "staff.view",
     "staff.manage",
     "devices.view",
@@ -176,9 +178,12 @@ async fn signing_up_creates_the_tenant_its_roles_the_owner_and_one_audit_event()
         permissions(0),
         [
             "sales.sell",
+            "sales.refund",
             "shifts.open",
             "shifts.close",
-            "shifts.cash-movement"
+            "shifts.cash-movement",
+            "stock.view",
+            "stock.manage"
         ]
     );
     assert_eq!(permissions(2), ALL_PERMISSIONS);

@@ -3,15 +3,20 @@ use std::{collections::HashSet, io::ErrorKind};
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{HeaderMap, Method, Request, StatusCode, header},
+    http::{HeaderMap, Method, Request, StatusCode, header, request},
     routing::post,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use lumio_api::ApiJson;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::common::{WEB_ORIGIN, app, unreachable_database};
+use crate::common::{
+    WEB_ORIGIN, app, from_peer,
+    platform::{CONSOLE_HOST, CONSOLE_ORIGIN, GET_PLATFORM_SESSION, on_console},
+    unreachable_database,
+};
 
 // The three successes whose body is not an envelope: the OpenAPI document itself, the CSV file of
 // `exportReport` and the event stream of `streamOwnerDashboard`. Their failures are an `ErrorBody`
@@ -64,16 +69,20 @@ fn post_request(path: &str) -> Request<Body> {
 }
 
 async fn post_with(headers: &[(&str, &str)]) -> Reply {
-    let request = headers
-        .iter()
-        .fold(Request::post("/health/live"), |request, (name, value)| {
-            request.header(*name, *value)
-        });
+    send_with(Request::post("/health/live"), headers).await
+}
+
+async fn send_with(request: request::Builder, headers: &[(&str, &str)]) -> Reply {
+    let request = headers.iter().fold(request, |request, (name, value)| {
+        request.header(*name, *value)
+    });
     send(request.body(Body::empty()).unwrap()).await
 }
 
+// With the address of a client, which the server adds and the limit of `/openapi.json` needs.
 async fn get(path: &str) -> Reply {
-    send(Request::get(path).body(Body::empty()).unwrap()).await
+    let request = Request::get(path).body(Body::empty()).unwrap();
+    send(from_peer(request, "203.0.113.7:50000")).await
 }
 
 fn assert_json_error(reply: &Reply, status: StatusCode, code: &str) {
@@ -238,6 +247,43 @@ async fn wrong_method_gets_json_405_with_allow_header() {
     );
 }
 
+// A client with no credential can hold as many bodies open as it can open connections.
+#[tokio::test]
+async fn a_public_route_reads_at_most_16_kib_of_body() {
+    let document: Value = serde_json::from_str(&lumio_api::openapi_json()).unwrap();
+    let public: Vec<_> = operations(&document)
+        .into_iter()
+        .filter(|(path, _, operation)| {
+            operation.get("requestBody").is_some()
+                && operation["security"]
+                    .as_array()
+                    .is_none_or(|schemes| schemes.is_empty())
+                // It has its own limit (`tests/it/browser_errors.rs`).
+                && *path != "/browser-errors"
+        })
+        .collect();
+    assert!(!public.is_empty());
+
+    for (path, method, _) in public {
+        for (length, over) in [(16 * 1024, false), (16 * 1024 + 1, true)] {
+            let request = Request::builder()
+                .method(method.to_ascii_uppercase().as_str())
+                .uri(path)
+                .header(header::HOST, CONSOLE_HOST)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(vec![b' '; length]))
+                .unwrap();
+            let reply = send(request).await;
+            assert_eq!(
+                reply.status == StatusCode::PAYLOAD_TOO_LARGE,
+                over,
+                "{path} with {length} bytes answered {}",
+                reply.status
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn served_openapi_document_matches_committed_file() {
     let reply = get("/openapi.json").await;
@@ -263,7 +309,7 @@ fn has_example(value: &Value) -> bool {
 }
 
 // Path items also hold parameters, summary, description and servers, which are not operations.
-fn operations(document: &Value) -> Vec<(&str, &str, &Value)> {
+pub(crate) fn operations(document: &Value) -> Vec<(&str, &str, &Value)> {
     document["paths"]
         .as_object()
         .unwrap()
@@ -442,7 +488,7 @@ async fn reusable_parameters_and_headers_are_described() {
 }
 
 // Every path parameter of this API is an id, so a UUID fills each one.
-fn fill_path_parameters(template: &str) -> String {
+pub(crate) fn fill_path_parameters(template: &str) -> String {
     let mut path = String::new();
     let mut rest = template;
     while let Some((before, after)) = rest.split_once('{') {
@@ -468,9 +514,11 @@ async fn every_route_answers_only_with_documented_statuses_and_405_otherwise() {
     // One app for all of the about 600 requests, because building it takes about 0.1 s.
     let app = app(unreachable_database());
     let probe = async |path: &str, method: Method| {
+        // A path under `/platform` is there on this host only, and no other path reads it.
         let request = Request::builder()
             .method(method)
             .uri(path)
+            .header(header::HOST, CONSOLE_HOST)
             .body(Body::empty())
             .unwrap();
         let reply = send_to(app.clone(), request).await;
@@ -548,6 +596,12 @@ fn assert_property_documented(at: &str, definition: &Value) {
             || is_nullable_reference(definition),
         "{at}: no type, $ref or nullable reference"
     );
+    assert!(
+        definition.get("allOf").is_none() || definition["type"].is_string(),
+        "{at}: a null fails the reference of an `allOf`"
+    );
+    // The Kotlin generator names a class for a bare null type and never writes it.
+    assert!(definition["type"] != "null", "{at}: a bare null type");
     for (name, property) in definition["properties"].as_object().into_iter().flatten() {
         assert_property_documented(&format!("{at}.{name}"), property);
     }
@@ -558,6 +612,44 @@ fn assert_property_documented(at: &str, definition: &Value) {
     {
         assert_property_documented(&format!("{at}[]"), items);
     }
+}
+
+#[tokio::test]
+async fn an_operation_lists_the_failures_of_the_database_and_of_the_origin_check() {
+    let document = get("/openapi.json").await.json();
+    let mut missing = Vec::new();
+    for (path, method, operation) in operations(&document) {
+        let responses = operation["responses"].as_object().unwrap();
+        // The readiness check answers 503 for a database that is down, and has no other failure.
+        if path != "/health/ready"
+            && responses.contains_key("503")
+            && !responses.contains_key("500")
+        {
+            missing.push(format!("{method} {path}: 500"));
+        }
+        let is_platform = path.starts_with("/platform/");
+        if (is_platform || method != "get") && !responses.contains_key("403") {
+            missing.push(format!("{method} {path}: 403"));
+        }
+        // On another host than the one of the console, and while the console is off.
+        if is_platform && !responses.contains_key("404") {
+            missing.push(format!("{method} {path}: 404"));
+        }
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
+}
+
+#[tokio::test]
+async fn the_example_pin_verifier_has_the_layout_the_server_writes() {
+    let document = get("/openapi.json").await.json();
+    let example = document["components"]["schemas"]["DeviceStaffProfile"]["properties"]
+        ["pinVerifier"]["examples"][0]
+        .as_str()
+        .unwrap();
+    let parts: Vec<&str> = example.split('$').collect();
+    assert_eq!(parts.len(), 4, "{example}");
+    assert_eq!(STANDARD.decode(parts[2]).unwrap().len(), 16, "{example}");
+    assert_eq!(STANDARD.decode(parts[3]).unwrap().len(), 32, "{example}");
 }
 
 #[tokio::test]
@@ -667,17 +759,28 @@ async fn error_codes_follow_the_registry_format() {
 
 // The origin layer wraps every route, its 405 fallback and the 404 fallback, so a refused request gets 403 before any of them.
 #[tokio::test]
-async fn unsafe_requests_from_another_site_get_e_110007() {
+async fn requests_from_another_site_get_e_110007() {
     for headers in [
         &[("origin", "https://evil.example")][..],
         &[("origin", "null")],
         &[("origin", "https://app.lumio.test.evil.example")],
+        &[("origin", CONSOLE_ORIGIN)],
         &[("sec-fetch-site", "cross-site")],
         &[("sec-fetch-site", "same-site")],
         &[("origin", WEB_ORIGIN), ("sec-fetch-site", "cross-site")],
     ] {
         let reply = post_with(headers).await;
         assert_json_error(&reply, StatusCode::FORBIDDEN, "E-110007");
+    }
+
+    // The back office is another site for the console, although both are on one domain. A read is
+    // refused too, or a page of the back office could keep a session of the console alive.
+    for method in [Method::POST, Method::GET] {
+        for header in [("origin", WEB_ORIGIN), ("sec-fetch-site", "same-site")] {
+            let request = on_console(method.clone(), GET_PLATFORM_SESSION);
+            let reply = send_with(request, &[header]).await;
+            assert_json_error(&reply, StatusCode::FORBIDDEN, "E-110007");
+        }
     }
 }
 
@@ -692,6 +795,17 @@ async fn requests_from_the_web_origin_or_without_browser_headers_pass_the_origin
     ] {
         let reply = post_with(headers).await;
         assert_json_error(&reply, StatusCode::METHOD_NOT_ALLOWED, "E-100003");
+    }
+    for (method, status, code) in [
+        (Method::POST, StatusCode::METHOD_NOT_ALLOWED, "E-100003"),
+        (Method::GET, StatusCode::UNAUTHORIZED, "E-110006"),
+    ] {
+        let headers = [
+            ("origin", CONSOLE_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        let reply = send_with(on_console(method, GET_PLATFORM_SESSION), &headers).await;
+        assert_json_error(&reply, status, code);
     }
 
     let safe = send(

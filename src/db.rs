@@ -1,5 +1,6 @@
 pub mod entity;
 pub mod operator;
+pub mod platform;
 
 use std::{fmt, num::NonZeroU32, str::FromStr, sync::Arc, time::Duration};
 
@@ -15,6 +16,8 @@ use sqlx::{
     postgres::{PgConnectOptions, PgListener, PgPoolOptions},
 };
 use tokio::sync::Semaphore;
+
+use operator::OPERATOR_ROLE;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
 
@@ -37,6 +40,17 @@ impl FromStr for DatabaseUrl {
     type Err = sqlx::Error;
 
     fn from_str(url: &str) -> Result<Self, Self::Err> {
+        // A `/`, `?` or `#` in a password ends the host part of the URL too early. The rest of the
+        // password is then a database name, which PostgreSQL repeats when it refuses it, or a
+        // parameter, which sqlx logs when it does not know it.
+        let after_host = url.split_once("://").map_or(url, |(_, rest)| {
+            rest.trim_start_matches(|c| !matches!(c, '/' | '?' | '#'))
+        });
+        if after_host.contains('@') {
+            return Err(sqlx::Error::Configuration(
+                "an @ follows the host part, so percent-encode a /, ? or # in the password".into(),
+            ));
+        }
         url.parse().map(Self)
     }
 }
@@ -48,14 +62,30 @@ impl fmt::Debug for DatabaseUrl {
     }
 }
 
+/// The pool of the API and its jobs, as `lumio_app`.
+pub fn pool(url: &DatabaseUrl, max_connections: NonZeroU32) -> PgPool {
+    pool_as(APP_ROLE, url.0.clone(), max_connections)
+}
+
+/// The pool of Lumio staff, as `lumio_operator`. It has one connection: the role may open two on
+/// the VM (`docs/runbook.md`), one for the API and one for `lumio-admin`. `application_name` tells
+/// them apart in `pg_stat_activity`.
+pub fn operator_pool(url: &DatabaseUrl, application_name: &str) -> PgPool {
+    pool_as(
+        OPERATOR_ROLE,
+        url.0.clone().application_name(application_name),
+        NonZeroU32::MIN,
+    )
+}
+
 // Lazy, so the API starts while PostgreSQL is down and readiness reports it. The pool spawns its
 // maintenance task on the current tokio runtime, so this must be called inside one.
-pub fn pool(url: &DatabaseUrl, max_connections: NonZeroU32) -> PgPool {
+fn pool_as(role: &'static str, options: PgConnectOptions, max_connections: NonZeroU32) -> PgPool {
     PgPoolOptions::new()
         .max_connections(max_connections.get())
         .acquire_timeout(ACQUIRE_TIMEOUT)
         .idle_timeout(IDLE_TIMEOUT)
-        .after_connect(|connection, _| Box::pin(refuse_rls_bypass(connection, APP_ROLE)))
+        .after_connect(move |connection, _| Box::pin(refuse_rls_bypass(connection, role)))
         // A plain SET, a WITH HOLD cursor, a LISTEN or a session advisory lock from one TenantTx
         // outlives its transaction and must not reach the next borrower. This is DISCARD ALL
         // without the parts that would drop sqlx's cached prepared statements. An error closes
@@ -72,7 +102,7 @@ pub fn pool(url: &DatabaseUrl, max_connections: NonZeroU32) -> PgPool {
         // Six statements stuck on a lock, or six transactions left open, would hold the whole
         // pool. Startup options are the session defaults, so the reset on release keeps them. A
         // route that needs longer raises the limit with SET LOCAL inside its transaction.
-        .connect_lazy_with(url.0.clone().options([
+        .connect_lazy_with(options.options([
             ("statement_timeout", "5s"),
             ("idle_in_transaction_session_timeout", "10s"),
         ]))

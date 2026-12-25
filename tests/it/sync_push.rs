@@ -1,7 +1,10 @@
 // `pushOperations`: what a cashier device uploads, and the acknowledgement that keeps a retry, a
 // replay and a gap from losing or doubling an operation.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use axum::{
     body::Body,
@@ -30,7 +33,8 @@ const INGEST_WAIT: Duration = Duration::from_secs(5);
 impl Fixture {
     // One push for each of `tills`, with `sequence` and operations numbered from `first_number`.
     // Each is stopped at the lock of its device row once it has an ingest place, so it keeps the
-    // place until the transaction of the lock is committed or the statement times out.
+    // place until the transaction of the lock is committed or the statement times out. The first
+    // call of a token needs that row before the place, so it is made before.
     async fn running_pushes(
         &mut self,
         tills: &[&Till],
@@ -40,6 +44,7 @@ impl Fixture {
         let mut holds = Vec::new();
         let mut running = Vec::new();
         for (till, number) in tills.iter().zip(first_number..) {
+            ok(&self.status_by(&till.access).await);
             holds.push(
                 self.hold(&format!(
                     "select 1 from device where id = '{}' for update",
@@ -205,6 +210,27 @@ async fn a_revoked_device_pushes_until_it_confirms_an_empty_outbox() {
 }
 
 #[tokio::test]
+async fn an_idle_ping_does_not_confirm_a_revoke_the_device_has_not_heard_of() {
+    let mut s = shop().await;
+    let device = s.till.device.device.clone();
+    let epoch = s.till.device.epoch.clone();
+    ok(&s.f.push(&s.till, &[], 0).await);
+    ok(&s.f.post(&revoke_path(&device), &s.owner, &json!({})).await);
+
+    // This answer is the first that says `revoked`, so the till may still hold something.
+    let reply = s.f.push(&s.till, &[], 0).await;
+    assert_eq!(ok(&reply)["deviceState"]["status"], "revoked");
+    assert_eq!(s.f.drained_at(&device).await, None);
+    let reply = s.f.push(&s.till, &[op(&epoch, 1, 1)], 0).await;
+    assert_eq!(statuses(&reply), ["applied"]);
+
+    ok(&s.f.push(&s.till, &[], 0).await);
+    assert!(s.f.drained_at(&device).await.is_some());
+    let reply = s.f.push(&s.till, &[], 0).await;
+    assert_error(&reply, StatusCode::FORBIDDEN, "E-170005", "_root");
+}
+
+#[tokio::test]
 async fn a_revoked_device_is_refused_when_the_week_after_the_revoke_is_over() {
     let mut s = shop().await;
     let device = s.till.device.device.clone();
@@ -214,8 +240,9 @@ async fn a_revoked_device_is_refused_when_the_week_after_the_revoke_is_over() {
     ))
     .await;
     ok(&s.f.push(&s.till, &[], 5).await);
+    // A minute more, because the clock of a database in a virtual machine can run ahead of the API.
     s.f.run(&format!(
-        "update device set revoked_at = now() - interval '7 days' where id = '{device}'"
+        "update device set revoked_at = now() - interval '7 days 1 minute' where id = '{device}'"
     ))
     .await;
     let reply = s.f.push(&s.till, &[], 5).await;
@@ -506,6 +533,8 @@ async fn a_second_push_of_one_device_in_flight_gets_429_and_the_first_still_runs
     );
     s.f.contact_at(&device, "2 hours").await;
     let silent = s.f.last_contact(&device).await;
+    // The token has made its first call, which waits for the device row too.
+    ok(&s.f.status_by(&s.till.access).await);
     // The first push waits for the lock of the device row, which this connection holds.
     let mut held =
         s.f.hold(&format!(
@@ -583,6 +612,7 @@ async fn a_third_device_waits_for_a_place_and_is_refused_with_contact_when_none_
         s.f.till(&s.owner, 1, &KEY_A).await,
     ];
     let fourth = s.f.till(&s.owner, 1, &KEY_A).await;
+    ok(&s.f.status_by(&fourth.access).await);
     let (mut holds, running) = s.f.running_pushes(&tills, 2, 4).await;
     // The queued pushes must still be waiting when the holders are cut off, so their wait has to
     // end well after that: this margin absorbs a slow runner, and it is under the 5 s of the cut.
@@ -768,6 +798,24 @@ async fn a_gap_stops_the_batch_and_nothing_after_it_is_stored() {
     assert!(s.f.last_sync_at(&device).await.is_some());
 }
 
+// A till keeps what it sent (`docs/contract/sync.md`, "Restore") because the server takes it again.
+#[tokio::test]
+async fn operations_lost_by_a_restore_are_applied_when_the_till_sends_them_again() {
+    let mut s = shop().await;
+    let epoch = s.till.device.epoch.clone();
+    let batch = [op(&epoch, 1, 1), op(&epoch, 2, 2), op(&epoch, 3, 3)];
+    ok(&s.f.push(&s.till, &batch, 0).await);
+    s.f.run("delete from sync_operation where sequence > 1")
+        .await;
+
+    let reply = s.f.push(&s.till, &[op(&epoch, 4, 4)], 0).await;
+    assert_eq!(statuses(&reply), ["not_processed"]);
+    assert_eq!(acked(&reply), 1);
+    let again = [batch[1].clone(), batch[2].clone(), op(&epoch, 4, 4)];
+    let reply = s.f.push(&s.till, &again, 0).await;
+    assert_eq!(statuses(&reply), ["applied", "applied", "applied"]);
+}
+
 #[tokio::test]
 async fn a_push_keeps_how_many_operations_the_device_has_not_sent() {
     let mut s = shop().await;
@@ -869,7 +917,7 @@ async fn an_operation_the_server_cannot_read_is_quarantined_and_its_sequence_is_
     let mut s = shop().await;
     let epoch = s.till.device.epoch.clone();
     let mut unknown_type = op(&epoch, 1, 1);
-    unknown_type["type"] = json!("refund.create");
+    unknown_type["type"] = json!("refund.update");
     let mut unknown_version = op(&epoch, 2, 2);
     unknown_version["version"] = json!(2);
     let mut text_version = op(&epoch, 3, 3);
@@ -1016,7 +1064,7 @@ async fn an_epoch_that_is_no_enrolment_of_the_device_is_quarantined_and_not_ackn
             .await;
     assert_eq!(statuses(&reply), ["quarantined", "applied"]);
     assert_eq!(acked(&reply), 1);
-    // Sent again, it is quarantined again: the server has nothing to say it held it.
+    // Sent again, it gets the same answer.
     let reply = s.f.push(&s.till, &[op(&id(77), 2, 4)], 0).await;
     assert_eq!(statuses(&reply), ["quarantined"]);
     assert_eq!(acked(&reply), 0);
@@ -1037,7 +1085,7 @@ async fn the_outbox_of_an_old_enrolment_is_acknowledged_by_its_own_epoch() {
     assert_ne!(current, old);
 
     let mut unreadable = op(&old, 3, 3);
-    unreadable["type"] = json!("refund.create");
+    unreadable["type"] = json!("refund.update");
     let batch = [
         op(&old, 1, 1),
         op(&old, 2, 2),
@@ -1070,7 +1118,7 @@ async fn an_operation_text_that_the_database_cannot_hold_is_kept_aside_as_a_stri
     let mut s = shop().await;
     let epoch = s.till.device.epoch.clone();
     let mut operation = op(&epoch, 1, 1);
-    operation["type"] = json!("refund.create");
+    operation["type"] = json!("refund.update");
     operation["createdAt"] = json!("2026-13-45T25:61:61Z");
     operation["saleCreate"] = json!({"note": "a\u{0}b"});
     let reply = s.f.push(&s.till, &[operation], 0).await;
@@ -1086,15 +1134,125 @@ async fn an_operation_text_that_the_database_cannot_hold_is_kept_aside_as_a_stri
     .unwrap();
     assert_eq!(created, None);
     assert!(kept.starts_with("string:"), "{kept}");
-    assert!(kept.contains("refund.create"), "{kept}");
+    assert!(kept.contains("refund.update"), "{kept}");
     // A valid instant is stored as sent.
     let mut valid = op(&epoch, 2, 2);
-    valid["type"] = json!("refund.create");
+    valid["type"] = json!("refund.update");
     ok(&s.f.push(&s.till, &[valid], 0).await);
     let created: String =
         s.f.scalar("select op_created_at::text from sync_quarantine where sequence = 2")
             .await;
     assert!(created.starts_with("2026-12-20 09:00:00"), "{created}");
+}
+
+#[tokio::test]
+async fn an_operation_without_a_readable_time_is_kept_aside_and_the_batch_goes_on() {
+    let mut s = shop().await;
+    let epoch = s.till.device.epoch.clone();
+    let mut batch: Vec<Value> = (1..=6).map(|n| op(&epoch, n.into(), n)).collect();
+    for operation in &mut batch[..5] {
+        operation["type"] = json!("refund.update");
+    }
+    batch[0].as_object_mut().unwrap().remove("createdAt");
+    batch[1]["createdAt"] = json!("2026-12-23T10:00:00+07:00");
+    batch[2]["createdAt"] = json!(null);
+    batch[3]["createdAt"] = json!(1_766_466_000);
+    batch[4]["createdAt"] = json!(format!("\u{0}{}", "9".repeat(10_000)));
+    let reply = s.f.push(&s.till, &batch, 0).await;
+    let mut expected = ["quarantined"; 6];
+    expected[5] = "applied";
+    assert_eq!(statuses(&reply), expected);
+    assert_eq!(acked(&reply), 6);
+    let timed: i64 =
+        s.f.scalar("select count(op_created_at) from sync_quarantine")
+            .await;
+    assert_eq!(timed, 0);
+    assert_eq!(s.f.count("sync_quarantine").await, 5);
+}
+
+// PostgreSQL writes such a number out with all its zeros when it turns the operation into text.
+#[tokio::test]
+async fn a_quarantined_operation_counts_for_its_size_and_not_for_its_text() {
+    let mut s = shop().await;
+    let mut operation = op(&s.till.device.epoch, 1, 1);
+    operation["type"] = json!("refund.update");
+    operation["extra"] = json!(vec![1e300; 10_000]);
+    let reply = s.f.push(&s.till, &[operation], 0).await;
+    assert_eq!(statuses(&reply), ["quarantined"]);
+    let counted: i32 = s.f.scalar("select stored_bytes from sync_quarantine").await;
+    assert!((50_000..300_000).contains(&counted), "{counted}");
+}
+
+#[tokio::test]
+async fn a_spent_quarantine_budget_holds_the_till_until_rows_age_and_touches_no_other_tenant() {
+    let mut s = shop().await;
+    sign_up(&s.f.app, &mut s.f.inbox, OTHER_EMAIL).await;
+    let other = s.f.sign_in(OTHER_EMAIL).await;
+    s.f.add_outlet(&other, 1, "Warung").await;
+    let warung = s.f.till(&other, 1, &KEY_B).await;
+    let device = s.till.device.device.clone();
+    let epoch = s.till.device.epoch.clone();
+    let unreadable = |epoch: &str, sequence: i64, number: u32| {
+        let mut operation = op(epoch, sequence, number);
+        operation["type"] = json!("refund.update");
+        operation
+    };
+    s.f.fill_quarantine(&s.till).await;
+
+    // One byte is left, so the first unreadable operation is taken and spends it. What the server
+    // can read goes on around it, and the second one stops the request.
+    let batch = [
+        op(&epoch, 1, 1),
+        unreadable(&epoch, 2, 2),
+        op(&epoch, 3, 3),
+        unreadable(&epoch, 4, 4),
+        op(&epoch, 5, 5),
+    ];
+    let reply = s.f.push(&s.till, &batch, 0).await;
+    assert_eq!(
+        statuses(&reply),
+        [
+            "applied",
+            "quarantined",
+            "applied",
+            "not_processed",
+            "not_processed"
+        ]
+    );
+    assert_eq!(error(&results(&reply)[3]), ("E-200005", "_root"));
+    assert_eq!(acked(&reply), 3);
+    assert_eq!(s.f.count("sync_quarantine").await, 65);
+
+    // The till goes on from there and is told to wait, whichever way the operation is unreadable.
+    // It is contact, it is no sync, and nothing is stored.
+    s.f.contact_at(&device, "2 hours").await;
+    let silent = s.f.last_contact(&device).await;
+    for first in [batch[3].clone(), op(&id(77), 1, 6), op(&epoch, 1, 7)] {
+        let reply = s.f.push(&s.till, &[first, batch[4].clone()], 1).await;
+        assert_error(&reply, StatusCode::TOO_MANY_REQUESTS, "E-100007", "_root");
+        assert_eq!(reply.headers["retry-after"], "900");
+    }
+    assert_ne!(s.f.last_contact(&device).await, silent);
+    assert_eq!(s.f.last_sync_at(&device).await, None);
+    assert_eq!(s.f.unsent(&device).await, 3);
+    assert_eq!(s.f.count("sync_quarantine").await, 65);
+    assert_eq!(s.f.stored("sync_operation", &epoch).await, 3);
+    // A sequence that is acknowledged gets its answer again.
+    let reply = s.f.push(&s.till, &batch[..3], 0).await;
+    assert_eq!(statuses(&reply), ["duplicate", "quarantined", "duplicate"]);
+
+    let theirs = unreadable(&warung.device.epoch, 1, 1);
+    let reply = s.f.push(&warung, &[theirs], 0).await;
+    assert_eq!(statuses(&reply), ["quarantined"]);
+
+    s.f.run(
+        "update sync_quarantine set received_at = now() - interval '24 hours'
+         where created_epoch = 'seeded' and sequence = 1",
+    )
+    .await;
+    let reply = s.f.push(&s.till, &batch[3..], 0).await;
+    assert_eq!(statuses(&reply), ["quarantined", "applied"]);
+    assert_eq!(acked(&reply), 5);
 }
 
 // ---- Tenants -----------------------------------------------------------------------------
@@ -1562,11 +1720,12 @@ enum Slot {
 }
 
 // What the server must hold, written down without looking at the server: what is stored at each
-// sequence, in order, and how many ops were set aside as a clash.
+// sequence, in order, and the ops that were set aside as a clash, each once however often it came:
+// the sequence, and the variant or none for a reused id.
 #[derive(Default)]
 struct Model {
     stored: Vec<Slot>,
-    clashes: i64,
+    clashes: HashSet<(i64, Option<u8>)>,
 }
 
 impl Model {
@@ -1582,8 +1741,14 @@ impl Model {
                     (Slot::Applied(held), Content::Variant(sent)) if held == sent => {
                         Expect::Duplicate
                     }
-                    _ => {
-                        self.clashes += 1;
+                    (_, content) => {
+                        self.clashes.insert((
+                            sequence,
+                            match content {
+                                Content::Variant(sent) => Some(sent),
+                                Content::ReusedId(_) => None,
+                            },
+                        ));
                         Expect::Clash
                     }
                 }
@@ -1595,7 +1760,7 @@ impl Model {
                     }
                     Content::ReusedId(_) => {
                         self.stored.push(Slot::Clash);
-                        self.clashes += 1;
+                        self.clashes.insert((sequence, None));
                         Expect::Clash
                     }
                 }
@@ -1726,7 +1891,7 @@ async fn run_case(
                 "select count(*) from sync_quarantine where created_epoch = '{epoch}'"
             ))
             .await;
-        prop_assert_eq!(aside, model.clashes);
+        prop_assert_eq!(aside, model.clashes.len() as i64);
     }
     Ok(())
 }

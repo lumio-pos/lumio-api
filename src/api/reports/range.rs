@@ -24,7 +24,7 @@ impl DateRange {
         if first > last {
             return Err(ApiError::ReportRangeReversed.into());
         }
-        if last - first + 1 > MAX_RANGE_DAYS {
+        if (last - first).whole_days() + 1 > MAX_RANGE_DAYS {
             return Err(ApiError::ReportRangeTooLong.into());
         }
         Ok(Self { from, to })

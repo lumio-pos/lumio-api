@@ -12,7 +12,10 @@ use crate::common::{
     device::{KEY_A, Till},
     fixture::{Fixture, ITEMS, column, created, id, item, ok},
     out_of_scope, query_refused, send,
-    sync::{COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, statuses, till_shop},
+    sync::{
+        COFFEE, Ctx, accept_tender, bill, cash_and_qris, changed, free_line, free_sale, statuses,
+        till_shop,
+    },
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -50,12 +53,7 @@ async fn shop() -> Shop {
     let (mut f, owner, till, mut ctx) = till_shop(&["Kedai 1", "Kedai 2"]).await;
     created(&f.post(ITEMS, &owner, &item(COFFEE, "Es kopi susu")).await);
     let (cash, qris) = cash_and_qris(&mut f).await;
-    f.run(&format!(
-        "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
-         select tenant_id, id, '{qris}', 5 from outlet where id = '{}'",
-        id(1)
-    ))
-    .await;
+    accept_tender(&mut f, &qris).await;
     // The till was enrolled long before the past day that the tests read.
     f.run("update device_enrolment set enrolled_at = '2025-01-01T00:00:00Z'")
         .await;
@@ -574,8 +572,10 @@ async fn a_revoked_device_is_listed_until_it_pushes_an_empty_outbox() {
     ok(&s.f.revoke(&s.till.device.device, &s.owner).await);
     assert_eq!(s.report(DAY).await["devices"].as_array().unwrap().len(), 1);
 
-    let reply = s.f.push(&s.till, &[], 0).await;
-    ok(&reply);
+    // The first empty outbox after the revoke is only answered `revoked`, and the next confirms it.
+    ok(&s.f.push(&s.till, &[], 0).await);
+    assert_eq!(s.report(DAY).await["devices"].as_array().unwrap().len(), 1);
+    ok(&s.f.push(&s.till, &[], 0).await);
     assert_eq!(s.report(DAY).await["devices"], json!([]));
 }
 
@@ -587,6 +587,19 @@ async fn the_current_day_waits_for_a_device_that_may_still_hold_sales() {
     assert_eq!(report["devices"][0]["mayHavePendingSales"], true);
     assert_eq!(report["devices"][0]["lastSyncAt"], Value::Null);
     assert_eq!(report["isComplete"], false);
+
+    let range = format!("businessDateFrom={today}&businessDateTo={today}");
+    let days = s.get(&list_path(&range)).await;
+    assert_eq!(ok(&days)[0]["pendingDeviceCount"], 1);
+    assert_eq!(
+        ok(&days)[0]["pendingDeviceNames"],
+        json!([report["devices"][0]["deviceName"]])
+    );
+
+    let device = format!("/devices/{}", s.till.device.device);
+    assert_eq!(ok(&s.get(&device).await)["pendingOperationCount"], 0);
+    ok(&s.f.push(&s.till, &[], 3).await);
+    assert_eq!(ok(&s.get(&device).await)["pendingOperationCount"], 3);
 
     let reply = s.f.push(&s.till, &[], 0).await;
     ok(&reply);
@@ -607,13 +620,19 @@ async fn the_payments_are_found_by_reference_and_ordered() {
         c.sale(3, s.card_bill(2, 1, None)),
         c.sale(4, s.cash_bill(3, 1)),
         c.sale(5, s.card_bill(4, 1, Some("QR-2"))),
+        c.sale(6, s.card_bill(5, 1, Some(""))),
     ])
     .await;
 
     let reply = s.payments("referenceNumber=QR-2").await;
     assert_eq!(column(ok(&reply), "receiptNumber"), ["A01-000004"]);
     let reply = s.payments("hasReference=false").await;
-    assert_eq!(column(ok(&reply), "receiptNumber"), ["A01-000002"]);
+    assert_eq!(
+        column(ok(&reply), "receiptNumber"),
+        ["A01-000002", "A01-000005"]
+    );
+    assert_eq!(ok(&reply)[0]["referenceNumber"], Value::Null);
+    assert_eq!(ok(&reply)[1]["referenceNumber"], Value::Null);
     let reply = s.payments("hasReference=true&sort=-referenceNumber").await;
     assert_eq!(column(ok(&reply), "referenceNumber"), ["QR-2", "QR-1"]);
     // A row with no reference comes last in either direction.
@@ -625,7 +644,7 @@ async fn the_payments_are_found_by_reference_and_ordered() {
             .iter()
             .map(|row| row["referenceNumber"].clone())
             .collect::<Vec<_>>(),
-        [json!("QR-1"), json!("QR-2"), Value::Null]
+        [json!("QR-1"), json!("QR-2"), Value::Null, Value::Null]
     );
     let reply = s.payments("sort=-referenceNumber").await;
     assert_eq!(ok(&reply)[2]["referenceNumber"], Value::Null);
@@ -638,8 +657,8 @@ async fn the_payments_are_found_by_reference_and_ordered() {
             id(1001)
         ))
         .await;
-    assert_eq!(reply.body["meta"]["total"], 3);
-    assert_eq!(ok(&reply).as_array().unwrap().len(), 1);
+    assert_eq!(reply.body["meta"]["total"], 4);
+    assert_eq!(ok(&reply).as_array().unwrap().len(), 2);
     let reply = s.payments(&format!("tenderId={}", s.cash)).await;
     assert_eq!(reply.body["meta"]["total"], 0);
 }
@@ -715,6 +734,7 @@ async fn the_list_pages_through_the_days_newest_first() {
     assert_eq!(days[8]["isComplete"], true);
     assert_eq!(days[8]["openShiftCount"], 0);
     assert_eq!(days[8]["pendingDeviceCount"], 0);
+    assert_eq!(days[8]["pendingDeviceNames"], json!([]));
     assert_eq!(days[8]["cashDifference"], 0);
     assert_eq!(days[8]["tenderTotals"][0]["tenderName"], "QRIS");
     assert_eq!(days[0]["tenderTotals"], json!([]));
@@ -892,6 +912,7 @@ async fn a_shift_report_has_the_totals_the_movements_and_the_refund() {
     assert_eq!(report["timeZone"], "Asia/Jakarta");
     assert_eq!(report["salesCount"], 2);
     assert_eq!(report["totalAmount"], 88_000);
+    assert_eq!(report["passThroughAmount"], 0);
     assert_eq!(report["discountAmount"], 8_000);
     assert_eq!(report["taxAmount"], 8_000);
     assert_eq!(report["cashBreakdown"]["cashSales"], 44_000);

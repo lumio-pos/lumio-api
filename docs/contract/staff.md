@@ -1,18 +1,18 @@
 # Staff and PINs contract draft
 
-Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written. It follows the PRD LUM-A-33 as corrected by `questions.md`, "PRD corrections", and gives the PIN rules and the PIN verifier that both cashier apps wait for (team item 17, answered under "The PIN verifier"). Error codes use block `16`.
+Release 1, built. Paths follow `conventions.md`, "Path prefix". It follows the PRD LUM-A-33 as corrected by `questions.md`, "PRD corrections", and gives the PIN rules and the PIN verifier that both cashier apps wait for (team item 17, answered under "The PIN verifier"). Error codes use block `16`.
 
 ## Scope
 
 - A staff profile is a person who works in the tenant: a name, one role, the outlets they work in, an active flag and, optionally, a PIN and a back-office account. Basis: PRD LUM-A-33, C42 (one role per person).
-- Staff management is online-only and done in the web back office. Basis: `CLAUDE.md` "Fixed" (10 December 2026).
+- Staff management is online-only (owner decision of 10 December 2026). It is done in the web back office, and on a till for the staff member who is signed in on it. The desktop cashier does so by role. Decided by the owner on 24 December 2026 (LUM-288). A till without internet holds the change until it is online (`conventions.md`, "Creating a record" and "Replacing a record"). Giving back access, deleting a profile and the invitations stay in the back office. Settled by the session on 25 December 2026 (LUM-297).
 - A cashier picks their own profile on the till and enters a PIN of 6 digits, with no email. A PIN works only on a device enrolled to one of the outlets of the profile. An email is needed only to sign in to the back office. Easy PINs are rejected and repeated wrong PINs lock the profile. Basis: `CLAUDE.md` "Fixed" (11 December 2026).
 - A profile is deactivated, and deleted only when no record names it. Basis: C46. Two profiles may share a display name, and the web client warns. Basis: C47.
-- The PIN is set by a manager, always online. The browser makes a random PIN and shows it once, and the API checks the rules and never makes or returns a PIN. Basis: C92.
+- The PIN is set by a manager. The browser makes a random PIN and shows it once, and the API checks the rules and never makes or returns a PIN. Basis: C92. On a till the PIN can be set without internet too (`setStaffPin`).
 - Tills check the PIN offline against a verifier they pull, and lock a profile after wrong PINs. The format and the counts are under "The PIN verifier" and "Wrong PINs and locks". Basis: working default of team item 16 and the count of team item 17, settled by the session on 19 December 2026 ("The PIN verifier"). The length of the timed lock is a proposal (C121).
-- The server checks a PIN itself for one operation, `createRefund` on a device (`sales-refunds.md`, C99). It uses the same verifier and the same lock counts, kept on the server.
-- A role change or a deactivation cancels the pending back-office invitation of the profile (`auth.md`). A deactivation ends the back-office sessions and app tokens of the linked account at once.
-- Never above your own rights (`roles.md`, "Scope", `E-130005`). Nobody can leave the tenant without an active Owner profile (`E-130007`). Only an active profile with a back-office account keeps the tenant owned, so an Owner profile without an account does not count. Settled by the session on 19 December 2026.
+- The server checks a PIN itself for one operation, `createRefund` on a device (`sales-refunds.md`, C99). It uses the same verifier and the same lock counts, kept on the server. A till asks for no PIN for a refund that it pushes (`sync.md`, "How a till refunds").
+- A role change or a deactivation cancels the pending back-office invitation of the profile (`auth.md`). A deactivation also cancels the pending invitations that the profile made, so no link outlives its maker. Settled by the session on 22 December 2026 (LUM-109). A deactivation ends the back-office sessions and app tokens of the linked account at once.
+- Never above your own rights (`roles.md`, "Scope", `E-130005`). Nobody can leave the tenant without an active Owner profile (`E-130007`). Only an active profile with a back-office account keeps the tenant owned, so an Owner profile without an account does not count. Settled by the session on 19 December 2026. At least one of them also works in all outlets, because the catalogue, the settings and the outlets need all outlets. Settled by the session on 22 December 2026 (LUM-109).
 - No supervisor PIN approval exists. Basis: owner decision of 17 December 2026.
 - Not in this draft: the invitation and the account link (`auth.md`), roles and permissions (`roles.md`), enrolment and devices (`devices.md`), the sync pull mechanics (`sync.md`), a till-side sign-out, a staff photo, a staff report and any retention job for the name of a former staff member (C46).
 
@@ -81,6 +81,7 @@ The body of the `staff_profile` pull entity (`sync.md`, `SyncPullChange.staffPro
 | `id` | string, uuid | required | | Staff profile id. `staffId` in the ops of the till. |
 | `name` | string | required | 1 to 100 characters | Display name for the profile list on the till. |
 | `roleId` | string, uuid | required | | The role. The till finds it in its copy of the `role` entity and checks permissions offline (`roles.md`, `Role`). |
+| `hasAllOutlets` | boolean | required | | True when the profile works in every outlet of the tenant (LUM-298). |
 | `pinVerifier` | string | nullable | the format under "The PIN verifier" | The verifier. `null` means no PIN is set, so the profile cannot sign in on a till. |
 | `lockState` | string, enum `StaffLockState` | required | | `hard` means the till refuses the profile. |
 
@@ -140,8 +141,8 @@ On a till, per profile and per till (Proposal, item 16):
 - Each wrong PIN adds 1 to the count of that profile on that till. A right PIN sets the count to 0.
 - At 5 the profile is locked on that till for 15 minutes, measured on the monotonic clock of the till, so a wrong wall clock does not shorten it. The till stores the remaining time. After a reboot of the device the lock starts again for a full 15 minutes. The till queues a `staff_lock.report` with the event `timed_lock` and `failedAttempts` 5 (`sync.md`). While it is locked, even the right PIN fails and the count does not move. After the lock the count stays at 5.
 - At 10 in a row the profile is hard locked on that till. The till queues a `staff_lock.report` with `hard_lock` and `failedAttempts` 10. On pushing it the server may set `lockState` `hard`, and then every till of the profile's outlets gets it at its next pull (`sync.md`).
-- The server applies a `hard_lock` report only when all of these hold: the pushing device is not revoked; the profile is in the `staff_profile` pull of the outlet of the op's `createdEpoch`; and `occurredAt` is not earlier than the last `setStaffPin` of the profile. Otherwise the op is `applied`, the audit entry `staff.lock` is written with `after` `{"applied": false}`, and `lockState` does not change. A `timed_lock` report never changes `lockState`. A profile that is locked already, deactivated or without a PIN is not locked again, and a change that did not happen is not stamped for the pull. Proposal (C127). Settled by the session on 20 December 2026 (LUM-49): the conditions are one update, and every report writes the entry, with `after` `{"event": ..., "applied": ...}`.
-- A till keeps its own hard lock until a pulled `DeviceStaffProfile` of the profile has a `pinVerifier` that differs from the one it held when the lock began. Then it clears the count and the lock. A new PIN always gives a new verifier, because the salt is new.
+- The server applies a `hard_lock` report only when all of these hold: the pushing device is not revoked; the profile is in the `staff_profile` pull of the outlet of the op's `createdEpoch`; and `occurredAt` is not earlier than the last `setStaffPin` of the profile. Otherwise the op is `applied`, the audit entry `staff.lock` is written with `after` `{"applied": false}`, and `lockState` does not change. A `timed_lock` report never changes `lockState`. A profile that is locked already, deactivated or without a PIN is not locked again, and a change that did not happen is not stamped for the pull. Proposal (C127). Settled by the session on 20 December 2026 (LUM-49): the conditions are one update, and every report writes the entry, with `after` `{"event": ..., "applied": ...}`. A till takes the new PIN only after its next pull, and ten wrong PINs in a row on a till that has not pulled lock the profile again.
+- A pulled `pinVerifier` that differs from the one the till held clears the count, the timed lock and the till's own hard lock of the profile. Nothing else ends that hard lock. A `lockState` `hard` in the same profile still locks it. A new PIN always gives a new verifier, because the salt is new.
 
 Each till counts for itself while it is offline, so a person who can reach several tills can try up to 9 PINs on each before any lock reaches the others. The lock reports and the pull close that gap as soon as the tills sync. Assessment.
 
@@ -172,10 +173,11 @@ Settled by the session on 21 December 2026 (LUM-74), as the following points:
 Rules for every operation below, unless the operation says otherwise:
 
 - Paths, envelope and error body: `conventions.md`, "Path prefix" and "Envelope, errors and request id". Shared failures (`invalid_body`, `invalid_query`, `id_conflict`, `tenant_read_only`, `rate_limited`, 500, 503): "Shared failures". Lists: "Paging and sorting". Creates: "Creating a record". Read-only tenant: "Read-only tenant". The 401 and 403 for a missing sign-in or permission are in `auth.md`, "Operations".
-- Caller: the web back office with `session`, and `csrf` on unsafe methods. A credential the route does not take answers 401 `E-110006` (`auth.md`, "Credentials").
+- Caller: the web back office with `session`, and `csrf` on unsafe methods, and a till for its staff member where the table of `conventions.md`, "Credentials and permissions", says so. A credential the route does not take answers 401 `E-110006` (`auth.md`, "Credentials").
 - Permissions: `staff.view` reads, `staff.manage` writes (`roles.md`).
 - Tag: `staff`.
-- Visibility: a profile that the caller cannot see answers 404 `E-160001` (`conventions.md`, "Outlet scope", C110). A caller who works in all outlets sees every profile. A caller who works in some outlets sees a profile only when it does not have `hasAllOutlets` and shares an outlet with the caller. An `outletId` in a query that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`, and so does an outlet in `outletIds` that the caller does not hold, and an archived outlet that the request adds to the profile answers 409 `E-180004`. An archived outlet the profile already holds may stay or be removed. A caller who works in some outlets cannot set `hasAllOutlets` to `true` (`E-180002`) and, on `updateStaff`, replaces only the part of `outletIds` inside its scope: outlets of the profile outside the caller's scope stay.
+- Visibility: a profile that the caller cannot see answers 404 `E-160001` (`conventions.md`, "Outlet scope", C110). A caller who works in all outlets sees every profile. A caller who works in some outlets sees a profile only when it does not have `hasAllOutlets` and shares an outlet with the caller. An `outletId` in a query that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`, and so does an outlet in `outletIds` that the caller does not hold, and an archived outlet that the request adds to the profile answers 409 `E-180004`. An archived outlet the profile already holds may stay or be removed. A caller who works in some outlets cannot set `hasAllOutlets` to `true` (`E-180002`) and, on `updateStaff`, replaces only the part of `outletIds` inside its scope: outlets of the profile outside the caller's scope stay. A role change on `updateStaff` and `createInvitation` reach every outlet of the profile, so a caller who works in some outlets gets `E-180002` for them when the profile also works in another one. A PIN reset, a name change and a deactivation are not refused, although they reach the other outlet too. Settled by the session on 23 December 2026 (LUM-124).
+- A person on a till counts as a caller who works in the outlet of the till only. So a profile that works in all outlets is neither listed nor found there, also for a person who works in all outlets. The till knows such a profile from its pull (`hasAllOutlets` of `DeviceStaffProfile`) and points to the back office. Settled by the session on 25 December 2026 (LUM-297).
 - A caller who works in some outlets gets in `outletIds` only the outlets of the profile that they work in too, so the list they read can be sent back unchanged without `E-180002`. Settled by the session on 19 December 2026.
 - Order of checks on a write: shape of the body, visibility (404), outlet scope (403), "never above your own rights" (`E-130005`), the last Owner (`E-130007`), then the other conflicts.
 - Every write records its audit entry (`conventions.md`, "Credentials and permissions"). The actions are under "Audit actions". `before` and `after` never hold a PIN or a verifier.
@@ -184,10 +186,10 @@ Rules for every operation below, unless the operation says otherwise:
 
 - Method and path: `GET /staff`
 - Permission: `staff.view`.
-- Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`), `outletId`, `isActive`.
+- Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`), `outletId`, `isActive`, `search` (1 to 120 characters).
 - Response: 200, `result` is an array of `Staff`, offset paging.
-- Errors: 403 `E-180002`.
-- Rules: `outletId` keeps the profiles that work in that outlet, a profile with `hasAllOutlets` included. The list holds only what the caller may see ("Visibility"), and `meta.total` counts only those. Ties sort by `id`.
+- Errors: `invalid_query`, 403 `E-180002`.
+- Rules: `outletId` keeps the profiles that work in that outlet, a profile with `hasAllOutlets` included. The list holds only what the caller may see ("Visibility"), and `meta.total` counts only those. `search` keeps the profiles whose name holds the text, ignoring letter case. Ties sort by `id`.
 - Status: Proposal (PRD LUM-A-33 story 4).
 
 ### getStaff
@@ -206,7 +208,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: body `StaffCreate`.
 - Response: 201, `result` is `Staff`. 200 on a repeat of the same `id` and body.
 - Errors: 403 `E-130005`. 403 `E-180002`. 403 `tenant_read_only`. 409 `E-180004`. 409 `id_conflict`. A `roleId` that does not exist is `invalid_body` on `roleId`. An outlet that does not exist is `invalid_body` on `outletIds.<n>`.
-- Rules: the role must not hold a permission the caller lacks, so a manager cannot create an owner. The profile has no PIN, so it cannot sign in on a till until `setStaffPin`. It has no account until an invitation is accepted (`auth.md`). Two profiles may share a name (C47).
+- Rules: the role must not hold a permission the caller lacks, so a manager cannot create an owner. The profile has no PIN, so it cannot sign in on a till until `setStaffPin`. It has no account until an invitation is accepted (`auth.md`). Two profiles may share a name (C47). From a till `outletIds` holds the outlet of the till and nothing else, and `hasAllOutlets` is `false`, else 403 `E-180002`, as for a user of that one outlet.
 - Status: Proposal (PRD LUM-A-33 story 1, C47, C86).
 
 ### updateStaff
@@ -216,7 +218,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `staffId`. Body `StaffUpdate`.
 - Response: 200, `result` is `Staff`.
 - Errors: 403 `E-130005`. 403 `E-180002`. 403 `tenant_read_only`. 404 `E-160001`. 409 `E-130007`. 409 `E-180004`. A `roleId` or an outlet that does not exist is `invalid_body` on its field.
-- Rules: `E-130005` applies to the current role and to the new `roleId`. Moving the last active Owner profile to another role is `E-130007`. A different `roleId` cancels the pending invitation of the profile in the same transaction, and records `invitation.cancel`. A change of the outlets does not. The role change reaches a signed-in user at their next request and a till at its next pull (`roles.md`).
+- Rules: `E-130005` applies to the current role and to the new `roleId`. Moving the last active Owner profile to another role, or setting `hasAllOutlets` false on the last one that works in all outlets, is `E-130007`. A different `roleId` cancels the pending invitation of the profile in the same transaction, and records `invitation.cancel`. A change of the outlets does not. The role change reaches a signed-in user at their next request and a till at its next pull (`roles.md`). A till changes only `name` and `roleId`: `hasAllOutlets` or `outletIds` in its body is `E-100005` on that field, and `null` counts as left out. A profile with `hasBackOfficeAccess` gets a new role in the back office only, because the role holds there too: from a till it is 403 `E-130005`. Settled by the session on 25 December 2026 (LUM-297).
 - Status: Proposal (PRD LUM-A-33 story 2).
 
 ### deactivateStaff
@@ -226,7 +228,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `staffId`. No body.
 - Response: 200, `result` is `Staff` with `isActive` false.
 - Errors: 403 `E-130005`. 404 `E-160001`. 409 `E-130007`.
-- Rules: it ends every back-office session and app token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005` (`auth.md`). It cancels the pending invitation. It also ends the enrolment codes the profile made that are still live (`devices.md`), so a code made before the deactivation enrols no till. Settled by the session on 20 December 2026 (LUM-46). The PIN, the role and the outlets stay. On a profile that is deactivated already it changes nothing and returns the record. Only the first call is audited. It works when the tenant is `read_only` (`conventions.md`, "Read-only tenant", C1).
+- Rules: it ends every back-office session and app token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005` (`auth.md`). It cancels the pending invitation of the profile and the pending invitations the profile made, each audited as `invitation.cancel`. It also ends the enrolment codes the profile made that are still live (`devices.md`), so a code made before the deactivation enrols no till. Settled by the session on 20 December 2026 (LUM-46). The PIN, the role and the outlets stay. On a profile that is deactivated already it changes nothing and returns the record. Only the first call is audited. It works when the tenant is `read_only` (`conventions.md`, "Read-only tenant", C1). A till gets 403 `E-130005` for a profile with `hasBackOfficeAccess`, because it cannot give the access back. Settled by the session on 25 December 2026 (LUM-297).
 - Status: Proposal (PRD LUM-A-33 story 7, C46).
 
 ### reactivateStaff
@@ -246,7 +248,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `staffId`.
 - Response: 200, `result` is `null` (`EmptySuccessBody`).
 - Errors: 403 `E-130005`. 403 `tenant_read_only`. 404 `E-160001`. 409 `E-130007`. 409 `E-160004`.
-- Rules: only a profile that no record names can be deleted. A record is a sale, refund, shift, cash movement or audit entry made by the profile, a linked account, and a PIN that was ever set, because a PIN means the profile could have acted on a till. Anything else is deactivated, never deleted (C46). The row goes together with its invitations, whatever their state, so a cancelled or expired one does not make a never-used profile undeletable.
+- Rules: only a profile that no record names can be deleted. A record is a sale, refund, shift, cash movement or audit entry made by the profile, a discount that names the profile as beneficiary (settled by the session on 23 December 2026, LUM-122), a linked account, and a PIN that was ever set, because a PIN means the profile could have acted on a till. Anything else is deactivated, never deleted (C46). The row goes together with its invitations, whatever their state, so a cancelled or expired one does not make a never-used profile undeletable.
 - Status: Proposal (PRD LUM-A-33, C46).
 
 ### setStaffPin
@@ -256,7 +258,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `staffId`. Body `StaffPinSet`.
 - Response: 200, `result` is `null`.
 - Errors: 400 `E-160002` `pin`. 400 `E-160003` `pin`. 403 `E-130005`. 403 `tenant_read_only`. 404 `E-160001`. 429 `E-100007`. 429 `E-110009`. A `pin` that is not a JSON string is `invalid_body`.
-- Rules: it checks the rules of "The PIN", makes a new salt and stores the verifier ("The PIN verifier"). It sets `lockState` to `none` and the server count to 0, which releases a hard lock and a timed lock of the server, so it is also the release operation (item 16). It works on a deactivated profile, so a PIN can be set before a reactivation. A PIN equal to the old one is accepted and gets a new salt. The profile arrives on its tills with the new verifier, which clears their counts and locks ("Wrong PINs and locks"). It is not on the read-only allow-list, so a lapsed tenant gets `tenant_read_only` (assessment: C1 names locking, not releasing). A client address gets at most 60 PIN sets in 10 minutes, counted after the origin check and before the body is read, and over it the answer is 429 `E-100007`. Only PUT requests to this path are counted. Settled by the session on 19 December 2026. The PIN hash shares the two hashing permits of the password checks and never waits for one: with both taken the answer is 429 `E-110009` and nothing is written.
+- Rules: it checks the rules of "The PIN", makes a new salt and stores the verifier ("The PIN verifier"). It sets `lockState` to `none` and the server count to 0, which releases a hard lock and a timed lock of the server, so it is also the release operation (item 16). It works on a deactivated profile, so a PIN can be set before a reactivation. A PIN equal to the old one is accepted and gets a new salt. The profile arrives on its tills with the new verifier, which clears their counts and locks ("Wrong PINs and locks"). It is not on the read-only allow-list, so a lapsed tenant gets `tenant_read_only` (assessment: C1 names locking, not releasing). A client address gets at most 60 PIN sets in 10 minutes, counted after the origin check and before the body is read, and over it the answer is 429 `E-100007`. Only PUT requests to this path are counted. Settled by the session on 19 December 2026. The PIN hash shares the two hashing permits of the password checks and never waits for one: with both taken the answer is 429 `E-110009` and nothing is written. A PIN that is set on a till without internet waits in the encrypted database of the till until the server has taken or refused it, and is deleted then. A new staff member signs in on that till at once, and on the others at their first pull after `createStaff` and `setStaffPin`. Settled by the session on 25 December 2026 (LUM-297).
 - Status: Decided for 6 digits, the blocklist and the lock after repeated wrong PINs (11 December 2026). Working default for the verifier and the lock counts (items 16 and 17). Proposal for the rest (C92, C121).
 
 ### Audit actions
@@ -273,6 +275,8 @@ The actions this area writes. The entry shape is `AuditEvent` in `roles.md`. A h
 | `staff.pin_set` | `staff` | `setStaffPin`, with `isPinSet` and `lockState` only |
 | `staff.lock` | `staff` | `pushOperations` on every `staff_lock.report`, applied or not (Settled by the session on 20 December 2026, LUM-49), and `createRefund` at the tenth wrong PIN |
 
+The entry `staff.lock` has `entityId` the locked profile, `actorDeviceId` the till, `actorStaffId` and `before` null, and `after` `{"event": "timed_lock" or "hard_lock", "applied": true or false}`. `applied` is true only when the entry locked the profile for good, so it is false for every `timed_lock` and for a report that changed nothing. `at` is when the server received the report or locked the profile.
+
 A cancelled invitation records `invitation.cancel` (`auth.md`). Proposal (C88, C114).
 
 ### Error codes for block 16
@@ -283,9 +287,9 @@ A cancelled invitation records `invitation.cancel` (`auth.md`). Proposal (C88, C
 - `E-160004`: status 409. The profile cannot be deleted, because a record names it.
 - `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet are not told apart from a wrong PIN.
 - `E-160006`: status 403. The profile is locked, timed or hard. The right PIN does not help.
-- `E-160007`: status 403. The PIN was right, but the profile stopped being active in the outlet of the call before the refund was written. A profile that was not active there when the PIN was checked answers `E-160005`.
+- `E-160007`: status 403. The PIN was right, but the profile stopped being active in the outlet of the call before the refund was written. A profile that was not active there when the PIN was checked answers `E-160005`. Also the answer to a till that acts for a person who is unknown, deactivated, without a PIN or not in its outlet.
 
-`E-160005` to `E-160007` serve `createRefund` (`sales-refunds.md`, C99). All seven are proposals (C99, C121). Built (LUM-74).
+`E-160005` to `E-160007` serve `createRefund` (`sales-refunds.md`, C99). All seven are proposals (C99, C121). Built (LUM-74). `E-160006` and `E-160007` also answer a till that acts for its staff member (`devices.md`, "The signed person"). Settled by the session on 24 December 2026 (LUM-294).
 
 ## Open questions
 

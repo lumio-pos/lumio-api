@@ -1,6 +1,6 @@
 # Tenant, outlets and legal entities contract draft
 
-Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written. It follows the PRD LUM-A-34 as corrected by `questions.md`, "PRD corrections", and adds the outlet fields that `sync.md` leaves to this area. Error codes use block `18`.
+Release 1, built. Paths follow `conventions.md`, "Path prefix". It follows the PRD LUM-A-34 as corrected by `questions.md`, "PRD corrections", and adds the outlet fields that `sync.md` leaves to this area. Error codes use block `18`.
 
 ## Scope
 
@@ -40,12 +40,13 @@ The business that holds the subscription. One per account in release 1 (`auth.md
 |---|---|---|---|---|
 | `id` | string, uuid | required | read-only | Outlet id. |
 | `name` | string | required | 1 to 100 characters, no blank at either end, no control character | Name shown in every client. Not unique. |
-| `address` | string | nullable | 1 to 300 characters, as `name` | Street address for the receipt and the back office. `null` means none. |
+| `address` | string | nullable | 1 to 300 characters, as `name` | Street address, shown in the back office. A receipt prints `headerText` of the receipt settings, not this. `null` means none. |
 | `phone` | string | nullable | 1 to 32 characters, as `name` | Phone number as typed. `null` means none. |
 | `legalEntityId` | string, uuid | nullable | an existing legal entity of the tenant | The legal entity the outlet belongs to. `null` means none. |
 | `timeZone` | string, enum `OutletTimeZone` | required | | Zone that business dates are worked out in. |
 | `businessDayCutoff` | string | required | pattern `^([01][0-9]\|2[0-3]):[0-5][0-9]$`, default `00:00` | Local time at which a business date starts, in `timeZone`. A sale before it belongs to the previous date. |
 | `businessDayEffectiveFrom` | string, date-time | nullable | read-only | The instant T2 from which `timeZone` and `businessDayCutoff` apply, when they were changed (`updateOutlet`). Instants before it keep the earlier values. `null` when they never changed. A value in the future means a change is waiting. |
+| `currentBusinessDate` | string, date | required | read-only | The business date of the outlet at the time of the request, by the time zone and the cut-off in force then, so a change that waits for `businessDayEffectiveFrom` does not count yet. Added for LUM-165. |
 | `isActive` | boolean | required | read-only | `false` means archived: no new device, staff assignment or enrolment code, kept for history and reports. |
 | `createdAt` | string, date-time | required | read-only | |
 | `updatedAt` | string, date-time | required | read-only | |
@@ -94,24 +95,26 @@ Any of these fields. A field that is absent stays as it is. `address`, `phone` a
 
 ### DeviceOutletConfig, fields of this area
 
-`sync.md` defines `DeviceOutletConfig` as the body of the `outlet` pull entity and leaves these five fields to this area. They are added to it. Proposal (O1.OUT, C124).
+`sync.md` defines `DeviceOutletConfig` as the body of the `outlet` pull entity and leaves these seven fields to this area. They are added to it. Proposal (O1.OUT, C124).
 
 | Field | Type and format | Required / nullable | Constraints | Meaning |
 |---|---|---|---|---|
 | `name` | string | required | as `Outlet.name` | Outlet name for the till header. |
+| `address` | string | nullable | as `Outlet.address` | Street address (LUM-298). |
+| `phone` | string | nullable | as `Outlet.phone` | Phone number (LUM-298). |
 | `timeZone` | string, enum `OutletTimeZone` | required | | The latest saved value, for display. The server works out every business date at ingest, so the till never does. |
 | `businessDayCutoff` | string | required | as `Outlet.businessDayCutoff` | The latest saved value. The till uses it only to restart its daily order sequence. |
 | `businessDayEffectiveFrom` | string, date-time | nullable | | As `Outlet.businessDayEffectiveFrom`. Before this instant the till keeps the values it held. |
 | `deviceLetter` | string | required | one letter `A` to `Z` | The letter of the pulling device, which starts its order numbers (`sync.md`, `SaleCreatePayload.orderNumber`). The server fills it from the device row when it builds the body for that device. It is not part of the shared outlet record and does not change inside one `deviceEpoch` (`devices.md`). |
 
-The first build of `pullChanges` (LUM-48) sends these five fields and no other: `pbjtRate`, `isTaxInclusive`, the receipt texts, `paperWidth`, `orderTicketEnabled`, `tenders` and `printers` of `sync.md`, `DeviceOutletConfig` join the body in the issue of the area that owns each, with the bump of the cursor prefix that `sync.md` describes, so a device that holds an older body downloads it again. Settled by the session on 20 December 2026 (LUM-48). `pbjtRate`, `isTaxInclusive` and `tenders` are built (LUM-50, `sync.md`, "Cursor text"), and so are the receipt texts, `paperWidth`, `orderTicketEnabled` and `printers` (LUM-52), so the body now holds all of them. A schedule change that is still waiting is sent as its new values with `businessDayEffectiveFrom`, because the till uses the cut-off only to restart its order sequence.
+The first build of `pullChanges` (LUM-48) sent these fields without `address` and `phone`, and no other: `pbjtRate`, `isTaxInclusive`, the receipt texts, `paperWidth`, `orderTicketEnabled`, `tenders` and `printers` of `sync.md`, `DeviceOutletConfig` join the body in the issue of the area that owns each, with the bump of the cursor prefix that `sync.md` describes, so a device that holds an older body downloads it again. Settled by the session on 20 December 2026 (LUM-48). `pbjtRate`, `isTaxInclusive` and `tenders` are built (LUM-50, `sync.md`, "Cursor text"), and so are the receipt texts, `paperWidth`, `orderTicketEnabled` and `printers` (LUM-52), so the body now holds all of them. A schedule change that is still waiting is sent as its new values with `businessDayEffectiveFrom`, because the till uses the cut-off only to restart its order sequence.
 
 ## Operations
 
 Rules for every operation below, unless the operation says otherwise:
 
 - Paths, envelope and error body: `conventions.md`, "Path prefix" and "Envelope, errors and request id". Shared failures (`invalid_body`, `invalid_query`, `id_conflict`, `tenant_read_only`, 500, 503): "Shared failures". Lists: "Paging and sorting". Creates: "Creating a record". Outlet scope: "Outlet scope". Read-only tenant: "Read-only tenant". The 401 and 403 for a missing sign-in or permission are in `auth.md`, "Operations".
-- Reads accept `session` or `bearer`, so the owner app can show outlets. Writes accept `session` with `csrf` only. A credential the route does not take answers 401 `E-110006` (`auth.md`, "Credentials").
+- Reads accept `session` or `bearer`, so the owner app can show outlets. Writes accept `session` with `csrf`. `getOutlet` and `updateOutlet` also serve a till for its staff member, for the outlet of the till only (`conventions.md`, "Credentials and permissions"). Settled by the session on 25 December 2026 (LUM-297). A credential the route does not take answers 401 `E-110006` (`auth.md`, "Credentials").
 - Tags: `tenant` for the tenant operations, `outlets` for the outlet and legal entity operations.
 - Every write records its audit entry (`conventions.md`, "Credentials and permissions"). The actions are under "Audit actions".
 
@@ -132,8 +135,8 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `outlets.manage`.
 - Request: body `TenantUpdate`.
 - Response: 200, `result` is `Tenant`.
-- Errors: 403 `tenant_read_only`.
-- Rules: a name equal to the current one changes nothing. Issued invoices keep their `buyerName` (`billing.md`).
+- Errors: 403 `E-180002`. 403 `tenant_read_only`.
+- Rules: a user who does not work in all outlets gets `E-180002`, because the name applies in every outlet (settled by the session on 24 December 2026, LUM-252). A name equal to the current one changes nothing. Issued invoices keep their `buyerName` (`billing.md`).
 - Status: Proposal (PRD LUM-A-34 gap 6).
 
 ### listOutlets
@@ -149,7 +152,7 @@ Rules for every operation below, unless the operation says otherwise:
 ### getOutlet
 
 - Method and path: `GET /outlets/{outletId}`
-- Security: `session`, or `bearer`.
+- Security: `session`, `bearer`, or `device` with `x-lumio-staff`.
 - Permission: `outlets.view`.
 - Request: path `outletId` (uuid).
 - Response: 200, `result` is `Outlet`.
@@ -164,18 +167,18 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: body `OutletCreate`.
 - Response: 201, `result` is `Outlet`. 200 on a repeat of the same `id` and body.
 - Errors: 403 `E-180002`. 403 `tenant_read_only`. 409 `id_conflict`. A `legalEntityId` that does not exist is `invalid_body` on that field.
-- Rules: a caller that does not work in all outlets is refused with `E-180002`, because the new outlet would be outside its scope. The new outlet starts with the cash tender only, no bill settings override and the default receipt settings (`selling-settings.md`). It has no devices and no staff until they are assigned.
+- Rules: a caller that does not work in all outlets is refused with `E-180002`, because the new outlet would be outside its scope. The new outlet starts with the cash tender only, no bill settings override and the default receipt settings (`selling-settings.md`). It has no devices and no staff until they are assigned. A tenant in `read_only` gets `tenant_read_only`, unless it has no outlet that is not archived (`conventions.md`, "Read-only tenant").
 - Status: Decided that outlets exist with a time zone (owner decision of 10 December 2026). Proposal for the rest (C48, C86).
 
 ### updateOutlet
 
 - Method and path: `PATCH /outlets/{outletId}`
-- Security: `session` with `csrf`.
+- Security: `session` with `csrf`, or `device` with `x-lumio-staff`.
 - Permission: `outlets.manage`.
 - Request: path `outletId`. Body `OutletUpdate`.
 - Response: 200, `result` is `Outlet`.
 - Errors: 403 `E-180002`. 403 `tenant_read_only`. 404 `E-180001`. 409 `E-180004`. A `legalEntityId` that does not exist is `invalid_body` on that field.
-- Rules: a change to `timeZone` or `businessDayCutoff` takes effect at T2. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. Between T1 and T2 the old values stay, so the business date that starts at T1 runs until T2. Until then `businessDayEffectiveFrom` holds T2. A second change before it replaces the first. A sale, refund or shift whose instant is before it keeps the earlier values for its business date, even when it syncs later. The business date of a stored record never changes (team item 21). A change whose first new business date would be earlier than the date running just before T2 is refused as `invalid_body` on `businessDayCutoff`. That happens only when a move to a zone further west comes with a cut-off late in the evening, and it can be made in two steps: the zone, then the cut-off after its T2. Settled by the session on 19 December 2026 (C124).
+- Rules: a change to `timeZone` or `businessDayCutoff` takes effect at T2. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. Between T1 and T2 the old values stay, so a business date around the change can be shorter or longer than 24 hours. Until then `businessDayEffectiveFrom` holds T2. A second change before it replaces the first. A sale, refund or shift whose instant is before it keeps the earlier values for its business date, even when it syncs later. The business date of a stored record never changes (team item 21). A change whose first new business date would be earlier than the date running just before T2 is refused as `invalid_body` on `businessDayCutoff`. That happens only when a move to a zone further west comes with a cut-off late in the evening, and it can be made in two steps: the zone, then the cut-off after its T2. Settled by the session on 19 December 2026 (C124). A till changes only `name`, `address` and `phone`: `legalEntityId`, `timeZone` or `businessDayCutoff` in its body, also as `null`, is `E-100005` on that field.
 - Status: Decided for the cut-off rule (PRD LUM-A-34). Proposal for the time zone (C124).
 
 ### archiveOutlet
@@ -206,7 +209,8 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `outlets.manage`.
 - Request: body `LegalEntityCreate`.
 - Response: 201, `result` is `LegalEntity`. 200 on a repeat of the same `id` and body.
-- Errors: 403 `tenant_read_only`. 409 `id_conflict`.
+- Errors: 403 `E-180002`. 403 `tenant_read_only`. 409 `id_conflict`.
+- Rules: a user who does not work in all outlets gets `E-180002`, because a legal entity belongs to the tenant and not to an outlet (settled by the session on 24 December 2026, LUM-252).
 - Status: Proposal (PRD LUM-A-34 story 6, C86).
 
 ### updateLegalEntity
@@ -216,7 +220,8 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `outlets.manage`.
 - Request: path `legalEntityId` (uuid). Body `LegalEntityUpdate`.
 - Response: 200, `result` is `LegalEntity`.
-- Errors: 403 `tenant_read_only`. 404 `E-180005`.
+- Errors: 403 `E-180002`. 403 `tenant_read_only`. 404 `E-180005`.
+- Rules: a user who does not work in all outlets gets `E-180002`, as in `createLegalEntity`.
 - Status: Proposal (PRD LUM-A-34 story 6).
 
 ### Audit actions

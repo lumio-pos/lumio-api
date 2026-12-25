@@ -1,6 +1,7 @@
-// The commands of Lumio staff, which run outside the API and its tenant transactions. Each one is a
-// SECURITY DEFINER function that lumio_operator may execute and nothing else, so a leaked operator
-// password reaches those functions and no table.
+// What Lumio staff do with the data of a tenant, outside the transactions of that tenant. Each
+// action is a SECURITY DEFINER function that lumio_operator may execute. Of the tables the role
+// reaches only the platform_* ones (`src/platform.rs`), so a leaked operator password opens those
+// and the functions, and no table of a tenant.
 
 use std::ops::RangeInclusive;
 
@@ -11,14 +12,14 @@ use thiserror::Error;
 use super::{DatabaseUrl, refuse_rls_bypass};
 use crate::display_name;
 
-const OPERATOR_ROLE: &str = "lumio_operator";
+pub(super) const OPERATOR_ROLE: &str = "lumio_operator";
 
 // How `pg_stat_activity` names the command, so an operator finds it.
-const APPLICATION_NAME: &str = "lumio-admin";
+pub(crate) const APPLICATION_NAME: &str = "lumio-admin";
 
 const NUMBER_LEN: RangeInclusive<usize> = 1..=32;
 const STAFF_LEN: RangeInclusive<usize> = 1..=100;
-const REFERENCE_LEN: RangeInclusive<usize> = 1..=64;
+pub(crate) const REFERENCE_LEN: RangeInclusive<usize> = 1..=64;
 
 /// The input of `lumio-admin mark-invoice-paid`, checked without a connection. A failure names the
 /// field and never repeats the value.
@@ -100,6 +101,8 @@ pub enum MarkPaidError {
     NotFound,
     #[error("invoice is already paid")]
     NotOpen,
+    #[error("the total of the invoice has changed")]
+    TotalChanged,
     #[error("the transfer date is after today in WIB")]
     PaidOnInFuture,
     #[error("the transfer date is before the invoice was issued")]
@@ -160,14 +163,21 @@ async fn call(
         }
     })?;
     let outcome: String = row.try_get("outcome")?;
-    match outcome.as_str() {
-        "paid" => Ok(MarkedPaid {
-            tenant_id: row.try_get("tenant")?,
-            period_start: row.try_get("period_from")?,
-            period_end: row.try_get("period_to")?,
-        }),
+    check_outcome(&outcome)?;
+    Ok(MarkedPaid {
+        tenant_id: row.try_get("tenant")?,
+        period_start: row.try_get("period_from")?,
+        period_end: row.try_get("period_to")?,
+    })
+}
+
+/// What the outcome of `operator_mark_invoice_paid` means, for the command and for the console.
+pub(crate) fn check_outcome(outcome: &str) -> Result<(), MarkPaidError> {
+    match outcome {
+        "paid" => Ok(()),
         "not_found" => Err(MarkPaidError::NotFound),
         "not_open" => Err(MarkPaidError::NotOpen),
+        "total_changed" => Err(MarkPaidError::TotalChanged),
         "paid_on_in_future" => Err(MarkPaidError::PaidOnInFuture),
         "paid_on_before_issue" => Err(MarkPaidError::PaidOnBeforeIssue),
         "period_over" => Err(MarkPaidError::PeriodOver),

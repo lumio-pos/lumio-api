@@ -2,25 +2,18 @@
 
 use axum::{
     body::Body,
-    http::{Method, Request, StatusCode, header},
+    http::{Request, StatusCode, header},
 };
 use serde_json::json;
 
 use crate::common::{
     APP_SIGN_IN, EMAIL, PASSWORD, Reply, SUBSCRIPTION_STATUS, assert_error, assert_not_signed_in,
-    bearer,
     device::{KEY_A, KEY_B, revoke_path},
     fixture::{Fixture, created, ok},
     post_json, send, sign_up,
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
-
-impl Fixture {
-    async fn status_by(&self, access: &str) -> Reply {
-        send(&self.app, bearer(Method::GET, SUBSCRIPTION_STATUS, access)).await
-    }
-}
 
 fn revoked(reply: &Reply) {
     assert_error(reply, StatusCode::FORBIDDEN, "E-170005", "_root");

@@ -1,13 +1,14 @@
 # Roles, permissions and audit contract draft
 
-Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written. It follows the PRD LUM-A-32 as corrected by `questions.md`, "PRD corrections", and gives the permission names that the other drafts leave to it. Error codes use block `13`.
+Release 1, built. Paths follow `conventions.md`, "Path prefix". It follows the PRD LUM-A-32 as corrected by `questions.md`, "PRD corrections", and gives the permission names that the other drafts leave to it. Error codes use block `13`.
 
 ## Scope
 
 - Each person holds one role, with a list of outlets, in the tenant. There is no role per outlet. Basis: proposal (C42). The assignment itself is made through the staff operations of `staff.md`.
 - Release 1 ships the templates Owner, Manager and Cashier, which a tenant clones and edits. Basis: owner decision of 11 December 2026. The grants of each template are a proposal (O1.ROL, C3, C43).
 - A role is a name and a list of permissions. A permission is a fixed name that Lumio defines, `<area>.<action>`. Basis: proposal (C50). The list below is collected from the permission names of the other drafts, so no operation checks a permission that is missing here.
-- A permission the role lacks is refused. There is no supervisor approval, no discount ceiling and no override. Basis: owner decision of 17 December 2026. A manual discount is the permission `sales.manual-discount`, which the Cashier template lacks.
+- A permission the role lacks is refused. There is no supervisor approval, no discount ceiling and no override. Basis: owner decision of 17 December 2026. A manual discount is the permission `sales.manual-discount`, which the Cashier template lacks. Typing a price is the permission `sales.manual-price`, which the Cashier template lacks. Decided by the owner on 23 December 2026 (LUM-129). When it was added, every role that held `sales.manual-discount` got it. Settled by the session on 23 December 2026 (LUM-133).
+- Every cashier refunds on a till without a PIN and without approval, and records stock. The Cashier template has `sales.refund`, `stock.view` and `stock.manage`, and an owner can take them from a role. Decided by the owner on 24 December 2026 (LUM-289). When it was decided, every role that held `sales.sell` got the ones it lacked. What is lost: a cashier can pay back a real sale in cash and keep the money. The trace stays: the person, the till, the time and the reason.
 - The Owner role holds every permission, cannot be edited or deleted, and one active person always holds it. Only the Owner role holds `roles.manage`, so a manager cannot edit roles. Basis: proposal (C43).
 - Never above your own rights. A caller cannot add a permission to a role that the caller lacks. A caller cannot edit, change the role of, deactivate, delete, set the PIN of, invite or cancel the invitation of a staff profile whose current role or new role holds a permission the caller lacks. The refusal is `E-130005`. Basis: PRD LUM-A-32 section 7.
 - Roles are edited online in the web back office. A cashier device gets a role with its version through sync and checks permissions offline (`sync.md`, `SyncEntityType` `role`). Basis: `CLAUDE.md` "Fixed", offline selling.
@@ -26,8 +27,9 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 |---|---|---|---|---|
 | `sales.sell` | Take a sale on a cashier device. Checked on the device. | yes | yes | yes |
 | `sales.manual-discount` | Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`. | yes | yes | no |
+| `sales.manual-price` | Type the price of an item whose sale kind is `open_price`. Checked on the device. | yes | yes | no |
 | `sales.view` | List and read synced sales. | yes | yes | no |
-| `sales.refund` | Refund a sale, in the back office or on a device that is online. | yes | yes | no |
+| `sales.refund` | Refund a sale, in the back office or on a cashier device. | yes | yes | yes |
 | `shifts.open` | Open a shift. Checked on the device. | yes | yes | yes |
 | `shifts.close` | Close a shift. Checked on the device. | yes | yes | yes |
 | `shifts.cash-movement` | Record a cash in or cash out inside a shift. Checked on the device. | yes | yes | yes |
@@ -37,22 +39,23 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 | `catalogue.view` | Read categories, items and modifier groups. | yes | yes | no |
 | `catalogue.manage` | Create and edit categories, items, photos and modifier groups. | yes | yes | no |
 | `recipes.manage` | Create recipe versions. | yes | yes | no |
-| `stock.view` | Read stock levels, the ledger and counts. | yes | yes | no |
-| `stock.manage` | Record goods in, adjustments, waste and stock counts. | yes | yes | no |
-| `costs.view` | See cost and margin fields. Without it every `Cost` field is null (`conventions.md`, "Cost fields"). | yes | yes | no |
+| `stock.view` | Read stock levels, the ledger and counts. | yes | yes | yes |
+| `stock.manage` | Record goods in, adjustments, waste and stock counts. | yes | yes | yes |
+| `costs.view` | See cost and margin fields, and type the cost of an item. Without it every `Cost` field is null and `getProfitReport` is refused (`conventions.md`, "Cost fields"). | yes | yes | no |
 | `selling-settings.view` | Read tenders, bill settings, discounts, receipt settings and printers. | yes | yes | no |
 | `tenders.manage` | Create and edit tenders and the tenders of an outlet. | yes | yes | no |
 | `bill-settings.manage` | Edit the PBJT rate, the price mode and the outlet rate. | yes | yes | no |
 | `discounts.manage` | Create and edit preset discounts. | yes | yes | no |
 | `receipt-settings.manage` | Edit receipt and order ticket settings. | yes | yes | no |
 | `printers.manage` | Create, edit and delete printer records of a device. | yes | yes | no |
-| `reports.view` | Read sales reports and the owner dashboard. | yes | yes | no |
+| `reports.view` | Read the reports of the back office and the owner dashboard. The net profit needs `costs.view` and `expenses.manage` too. | yes | yes | no |
 | `reports.export` | Export a report. | yes | yes | no |
+| `expenses.manage` | Enter, list and delete the costs of the shop that were not paid from the drawer. | yes | yes | no |
 | `staff.view` | Read staff profiles. | yes | yes | no |
 | `staff.manage` | Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office. | yes | yes | no |
 | `devices.view` | Read devices. | yes | yes | no |
 | `devices.manage` | Create enrolment codes, rename and revoke devices. | yes | yes | no |
-| `outlets.view` | Read outlets, legal entities and the tenant. | yes | yes | no |
+| `outlets.view` | Read outlets and legal entities. | yes | yes | no |
 | `outlets.manage` | Create, edit and archive outlets and legal entities, rename the tenant. | yes | no | no |
 | `roles.view` | Read permissions and roles. | yes | yes | no |
 | `roles.manage` | Create, edit and delete roles. Held by the Owner role only. | yes | no | no |
@@ -60,7 +63,7 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 | `billing.manage` | Change the billing interval. Web only. | yes | no | no |
 | `audit.view` | Read the audit log of the tenant, all outlets. | yes | yes | no |
 
-The Manager keeps `roles.view` to pick a role when assigning one. Names in a role are exactly these strings. The area is the part before the dot. A new permission is added by a release of the API, never by a tenant. `getSubscriptionStatus` and `getTenant` need only a sign-in, and no permission is named for them.
+The Manager keeps `roles.view` to pick a role when assigning one. Names in a role are exactly these strings. The area is the part before the dot. A new permission is added by a release of the API, never by a tenant. A client skips a permission name it does not know, because a release of the API can add one. `getSubscriptionStatus` and `getTenant` need only a sign-in, and no permission is named for them.
 
 Staff PIN, enrolment code and device credential operations are called with the device credential or through `staff.manage` and `devices.manage`. They add no permission here.
 
@@ -90,6 +93,8 @@ A role of the tenant. The sync pull sends this object as the body of the `role` 
 
 A new tenant gets three roles, Owner, Manager and Cashier, with the grants of the table above (`auth.md`, `confirmRegistration`). Manager and Cashier are ordinary roles.
 
+A cashier records stock on a till, which has the products from its pull. The stock pages of the back office need `catalogue.view` too, which the template does not have, so an owner adds it for a cashier who records stock there. Whoever holds `stock.manage` types the cost of goods in, also without `costs.view`, and a wrong cost moves the average cost of the item. Settled by the session on 25 December 2026 (LUM-289).
+
 ### RoleCreate (request body)
 
 | Field | Type and format | Required / nullable | Constraints | Meaning |
@@ -115,13 +120,13 @@ One entry of the audit log. The log is written, never edited or deleted. Every w
 |---|---|---|---|---|
 | `id` | string, uuid | required | read-only | Entry id. |
 | `at` | string, date-time | required | read-only | When the write happened, UTC. |
-| `actorStaffId` | string, uuid | nullable | read-only | The staff member who acted. For a device call it is the `staffId` of the call. |
+| `actorStaffId` | string, uuid | nullable | read-only | The staff member who acted. For a device call it is the `staffId` of the call, or the person of its `x-lumio-staff` header (`devices.md`, "The signed person"). |
 | `actorDeviceId` | string, uuid | nullable | read-only | The device the call came from. At least one of the two actor fields is set. |
-| `action` | string | required | read-only | What happened, as `<entityType>.<verb>`, such as `role.update`. Each area names its actions with its operations. |
+| `action` | string | required | read-only | What happened, as `<entityType>.<verb>`, such as `role.update`, except that `item_photo.upload` and `item_photo.delete` have the entity type `item`, and `stock_adjustment.create` and `waste_entry.create` have `stock_movement`. Each area names its actions with its operations. The entry `staff.lock` is described in `staff.md`, "Audit actions". |
 | `entityType` | string | required | read-only | Kind of record, snake_case, such as `role` or `staff`. |
 | `entityId` | string, uuid | required | read-only | The record. |
-| `before` | object | nullable | read-only | The changed fields before the write. Null for a create. |
-| `after` | object | nullable | read-only | The changed fields after the write. Null for a delete. |
+| `before` | object | nullable | read-only | The changed fields before the write. Null when the entry holds no earlier values, as for a create. |
+| `after` | object | nullable | read-only | The changed fields after the write. Null when the entry holds no new values, as for a delete. |
 
 An entry never holds a password, a PIN, a verifier, a token or a hash. A price change holds the old and the new price (`catalogue.md`).
 
@@ -196,9 +201,9 @@ Rules for every operation below, unless the operation says otherwise:
 
 - Method and path: `GET /audit-events`
 - Permission: `audit.view`.
-- Request: query `cursor`, `limit`, `from` (inclusive, date-time), `to` (exclusive, date-time), `entityType`, `entityId` (uuid), `actorStaffId` (uuid), `actorDeviceId` (uuid), `action`.
+- Request: query `cursor`, `limit`, `from` (inclusive, date-time), `to` (exclusive, date-time), `entityType`, `entityId` (uuid), `actorStaffId` (uuid), `actorDeviceId` (uuid), `action`, `excludeAction`. `entityType` takes one kind or up to 10 separated by commas, and `excludeAction` leaves one action out.
 - Response: 200, `result` is an array of `AuditEvent`, cursor paging.
-- Rules: the audit log is tenant-wide: `audit.view` reads the entries of all outlets, whatever the outlet scope of the caller. Newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. There is no `sort`. Each filter is an exact match and the filters combine with and. A malformed cursor is `invalid_cursor`.
+- Rules: the audit log is tenant-wide: `audit.view` reads the entries of all outlets, whatever the outlet scope of the caller. Newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. There is no `sort`. Each filter is an exact match and the filters combine with and, `action` and `excludeAction` too. An empty part of `entityType`, or more than 10, is `invalid_query`. A malformed cursor is `invalid_cursor`.
 - Status: Proposal (C88). Cursor paging because the log is long (`conventions.md`, "Paging and sorting").
 
 ### Error codes for block 13
@@ -207,8 +212,8 @@ Rules for every operation below, unless the operation says otherwise:
 - `E-130002`: status 409, field `name`. A role with this name exists.
 - `E-130003`: status 404. Role not found.
 - `E-130004`: status 409. A staff profile holds the role.
-- `E-130005`: status 403. The caller breaks the rule "never above your own rights" ("Scope"). The staff, PIN and invitation operations raise it too.
-- `E-130007`: status 409. The change would leave the tenant without an active person holding the Owner role. The staff operations raise it when they deactivate, delete or move the last one. Only an active profile with a back-office account keeps the tenant owned, so an Owner profile without an account does not count. Settled by the session on 19 December 2026.
+- `E-130005`: status 403. The caller breaks the rule "never above your own rights" ("Scope"). The staff, PIN and invitation operations raise it too, and so does a new role or a deactivation from a till for a profile with a back-office account (`staff.md`).
+- `E-130007`: status 409. The change would leave the tenant without an active person holding the Owner role. The staff operations raise it when they deactivate, delete or move the last one, or take the last one that works in all outlets out of all outlets. Only an active profile with a back-office account keeps the tenant owned, so an Owner profile without an account does not count. Settled by the session on 19 December 2026. An Owner that works in all outlets is replaced only by one that does too, because the catalogue, the settings and the outlets need all outlets. Settled by the session on 22 December 2026 (LUM-109).
 - `E-130008`: status 400, field `permissions.<n>`. `roles.manage` is held by the Owner role only.
 
 All seven are proposals (O1.ROL, C43).

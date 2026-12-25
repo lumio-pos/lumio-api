@@ -1,5 +1,6 @@
-// What a refund pays back for a line of a sale, worked out from the quantity the client names and
-// never from an amount the client sends (`docs/contract/sales-refunds.md`, "RefundLineCreate").
+// What a refund pays back for a line of a sale, worked out from the quantity the client names
+// (`docs/contract/sales-refunds.md`, "RefundLineCreate"). An amount that a till paid back already
+// is kept as it is, and only compared with the rule.
 //
 // The amount of a line is a running total: after `k` of `Q` units are refunded the line has paid
 // back `A(k)`, which is the line total times `k / Q` rounded half up, and a refund of `q` units pays
@@ -11,15 +12,15 @@
 use sea_orm::prelude::Uuid;
 
 /// What a sale line holds that a refund needs.
-pub(super) struct LineFacts {
-    pub(super) id: Uuid,
-    pub(super) position: i32,
-    /// Units sold. A line of 0 or less has nothing to refund, so a caller never asks for its share.
-    pub(super) quantity: i32,
+pub(in crate::api) struct LineFacts {
+    pub(in crate::api) id: Uuid,
+    pub(in crate::api) position: i32,
+    /// Units sold.
+    pub(in crate::api) quantity: i32,
     /// False when the item carried no tax at the time of sale.
-    pub(super) is_taxed: bool,
-    pub(super) net_amount: i64,
-    pub(super) total_amount: i64,
+    pub(in crate::api) is_taxed: bool,
+    pub(in crate::api) net_amount: i64,
+    pub(in crate::api) total_amount: i64,
 }
 
 /// What a refund pays back for one line, and the tax inside it.
@@ -35,9 +36,13 @@ pub(in crate::api) fn half_up(n: i128, k: i128, d: i128) -> i128 {
     (2 * n * k + d) / (2 * d)
 }
 
-/// What a line has paid back after `refunded` of its `quantity` units. A line that took a negative
-/// amount counts as free, because a refund never takes money from the customer.
+/// What a line has paid back after `refunded` of its `quantity` units. A line of 0 units or less sold
+/// nothing, so it pays nothing back. A line that took a negative amount counts as free, because a
+/// refund never takes money from the customer.
 fn paid_back(total_amount: i64, quantity: i32, refunded: i32) -> i64 {
+    if quantity <= 0 {
+        return 0;
+    }
     let amount = half_up(
         i128::from(total_amount.max(0)),
         i128::from(refunded),
@@ -58,8 +63,8 @@ fn tax_in(paid: i64, line_tax: i64, total: i64) -> i64 {
 }
 
 /// The share of a line that the next `quantity` units pay back, with `refunded` units refunded
-/// before. `line_tax` is the tax inside the line total. The line sold 1 unit or more, and
-/// `refunded + quantity` is at most that.
+/// before. `line_tax` is the tax inside the line total. `refunded + quantity` is at most the units
+/// sold.
 pub(super) fn share(line: &LineFacts, line_tax: i64, refunded: i32, quantity: i32) -> Share {
     let before = paid_back(line.total_amount, line.quantity, refunded);
     let after = paid_back(line.total_amount, line.quantity, refunded + quantity);
@@ -68,6 +73,24 @@ pub(super) fn share(line: &LineFacts, line_tax: i64, refunded: i32, quantity: i3
         amount: after - before,
         tax: tax_in(after, line_tax, total) - tax_in(before, line_tax, total),
     }
+}
+
+/// Whether what a till paid back for `quantity` units is off the rule. A till that did not know of
+/// another refund starts from 0 and not from the units refunded before, and that rounds up to a
+/// rupiah apart.
+pub(in crate::api) fn is_off_the_rule(
+    paid: i64,
+    total_amount: i64,
+    sold: i32,
+    quantity: i32,
+) -> bool {
+    paid.abs_diff(paid_back(total_amount, sold, quantity)) > 1
+}
+
+/// The share of the cost of a line that the next `counted` units take back, with `refunded` units
+/// refunded before. It rounds as the amount does, so the refunds of a line add up to its cost.
+pub(super) fn cost_share(cost_e4: i64, sold: i32, refunded: i32, counted: i32) -> i64 {
+    paid_back(cost_e4, sold, refunded + counted) - paid_back(cost_e4, sold, refunded)
 }
 
 /// The tax inside the total of each line, in the order of `lines`.
@@ -79,7 +102,11 @@ pub(super) fn share(line: &LineFacts, line_tax: i64, refunded: i32, quantity: i3
 /// leftover rupiah go one each to the largest fractions, ties to the lowest position and then the
 /// lowest id. The tax of a line is never negative and never above its total, whatever a flagged sale
 /// holds.
-pub(super) fn line_taxes(lines: &[LineFacts], is_tax_inclusive: bool, sale_tax: i64) -> Vec<i64> {
+pub(in crate::api) fn line_taxes(
+    lines: &[LineFacts],
+    is_tax_inclusive: bool,
+    sale_tax: i64,
+) -> Vec<i64> {
     let mut taxes = if is_tax_inclusive {
         split_by_net(lines, sale_tax.max(0))
     } else {
@@ -205,6 +232,13 @@ mod tests {
     }
 
     #[test]
+    fn any_split_of_a_line_adds_up_to_its_cost() {
+        let shares = [0, 1, 2].map(|refunded| cost_share(100_001, 3, refunded, 1));
+        assert_eq!(shares, [33_334, 33_333, 33_334]);
+        assert_eq!(cost_share(100_001, 3, 1, 0), 0);
+    }
+
+    #[test]
     fn a_negative_line_total_refunds_nothing() {
         let shares = run(-500, 2, 0, &[1, 1]);
         assert!(
@@ -306,6 +340,35 @@ mod tests {
             }
             prop_assert_eq!(shares.iter().map(|share| share.amount).sum::<i64>(), total);
             prop_assert_eq!(shares.iter().map(|share| share.tax).sum::<i64>(), tax);
+        }
+
+        #[test]
+        fn a_share_is_within_a_rupiah_of_the_share_from_zero(
+            total in 0_i64..=10_000_000_000_000,
+            sold in 1_i32..=200,
+            picks in proptest::collection::vec(any::<u32>(), 1..8),
+        ) {
+            let parts = partition(sold, &picks);
+            for (share, quantity) in run(total, sold, 0, &parts).iter().zip(&parts) {
+                prop_assert!(!is_off_the_rule(share.amount, total, sold, *quantity));
+            }
+        }
+
+        #[test]
+        fn the_cost_of_a_line_is_given_back_exactly_in_any_split(
+            cost in 0_i64..=i64::MAX,
+            sold in 1_i32..=200,
+            picks in proptest::collection::vec(any::<u32>(), 1..8),
+        ) {
+            let mut refunded = 0;
+            let mut sum = 0;
+            for counted in partition(sold, &picks) {
+                let share = cost_share(cost, sold, refunded, counted);
+                prop_assert!(share >= 0);
+                refunded += counted;
+                sum += share;
+            }
+            prop_assert_eq!(sum, cost);
         }
 
         // An inclusive split gives away the whole tax when some line can carry it, and no line

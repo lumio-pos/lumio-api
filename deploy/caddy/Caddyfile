@@ -7,10 +7,13 @@
 	auto_https disable_redirects
 	servers {
 		timeouts {
-			# The API sets no read timeout, so these cut slow clients. 2 minutes carries 6 MiB at
+			# The API has a deadline for JSON bodies only, so these cut slow clients. 2 minutes carries 6 MiB at
 			# about 400 kbit/s. No write timeout, so event streams and the CSV export are never cut.
 			read_header 10s
 			read_body 2m
+			# Cloudflare reuses a connection for up to 900 seconds and answers 520 when the server has
+			# closed it.
+			idle 16m
 		}
 		# Cloudflare is the only peer whose Cf-Connecting-Ip header counts. For any other peer
 		# {client_ip} is the peer itself, so a client cannot forge its address. The ranges are
@@ -23,21 +26,39 @@
 	}
 }
 
-{$LUMIO_API_HOST} {
-	# The Cloudflare Origin CA certificate (SSL mode Full (strict)), so Caddy asks no ACME server
-	# and needs no port for a challenge. The origin pull client certificate is required: the
-	# Cloudflare ranges are shared by all its customers, and one of them could send a forged
-	# Cf-Connecting-Ip. Only a CA made for this zone is trusted, so only this zone passes.
+# What every site of this VM shares. Another site is a file in /etc/caddy/sites, from the
+# repository of that site. It imports lumio_tls, sets no tls of its own, and imports lumio_api
+# where it proxies to the API.
+(lumio_tls) {
+	# The Cloudflare Origin CA certificate (SSL mode Full (strict)). It has to name the host of
+	# every site, so that Caddy asks no ACME server and needs no port for a challenge. The origin
+	# pull client certificate is required: the Cloudflare ranges are shared by all its customers,
+	# and one of them could send a forged Cf-Connecting-Ip. Only a CA made for this zone is
+	# trusted, so only this zone passes.
 	tls /etc/caddy/origin.pem /etc/caddy/origin.key {
 		client_auth {
 			mode require_and_verify
 			trust_pool file /etc/caddy/origin-pull-ca.pem
 		}
 	}
+}
+
+(lumio_api) {
 	# The largest route limit, the photo upload (src/api/item_photos.rs).
 	request_body {
 		max_size 6MiB
 	}
+	# The API reads the rightmost X-Forwarded-For value from a loopback peer
+	# (src/api/client_key.rs). Setting the header replaces the client's own and the value Caddy
+	# would append for a trusted peer, the Cloudflare address, so the API gets exactly one value.
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Forwarded-For {client_ip}
+		flush_interval -1
+	}
+}
+
+{$LUMIO_API_HOST} {
+	import lumio_tls
 	# The API reference page of /docs is a file of Caddy and no route of the API, so the contract
 	# and the generated clients do not carry it. It reads /openapi.json of this host. The policy
 	# lets the browser of the reader load scripts of Scalar from jsDelivr only (the page pins the
@@ -65,13 +86,15 @@
 		}
 		file_server
 	}
-	handle {
-		# The API reads the rightmost X-Forwarded-For value from a loopback peer
-		# (src/api/client_key.rs). Setting the header replaces the client's own and the value Caddy
-		# would append for a trusted peer, the Cloudflare address, so the API gets exactly one value.
-		reverse_proxy 127.0.0.1:8080 {
-			header_up X-Forwarded-For {client_ip}
-			flush_interval -1
-		}
-	}
+	# Not in a handle, so the body limit holds for /docs too.
+	import lumio_api
 }
+
+# Every other host. Without this block, a site that forgets lumio_tls takes requests without the
+# client certificate, and a host that the certificate names but no site serves gets an empty 200.
+https:// {
+	import lumio_tls
+	abort
+}
+
+import /etc/caddy/sites/*.caddy

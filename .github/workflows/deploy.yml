@@ -1,0 +1,106 @@
+name: deploy
+
+# Publishing a GitHub Release that is not a pre-release installs it on the VM. The run signs in to
+# Azure with OpenID Connect as a managed identity whose only right is Run Command on that VM, so no
+# key or password is stored in GitHub (docs/runbook.md, "Deploy"). Azure accepts the token only for
+# a release event started by the owner (first-time step 16). The workflow file that runs is the one
+# in the tagged commit.
+on:
+  release:
+    types: [released]
+
+# A release published while another deploys waits its turn.
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      # For a release event this checks out the tag, so deploy/remote-install is the release's own.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Before the signed link is made, so that its life of minutes is not spent on the sign-in.
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # The VM gets a signed link that needs no token and ends after minutes, so no GitHub token
+      # reaches it.
+      - name: Write the script for the VM
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The tag $TAG is not vX.Y.Z"
+            exit 1
+          fi
+          name=lumio-${TAG#v}
+          # The release API gives the address and the sha256 of each asset.
+          asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" \
+            --jq ".assets[] | select(.name == \"$name.tar.gz\") | \"\(.url) \(.digest)\"")
+          read -r api_url digest <<< "$asset"
+          if [[ ! $api_url =~ ^https://api\.github\.com/repos/[^/]+/[^/]+/releases/assets/[0-9]+$ ]]; then
+            echo "::error::The release $TAG has no asset $name.tar.gz"
+            exit 1
+          fi
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::GitHub gave no sha256 digest for $name.tar.gz"
+            exit 1
+          fi
+          sum=${digest#sha256:}
+          # With this Accept header the API answers 302 to the signed link. Without a redirect it
+          # would stream the file itself, and there would be no link to hand over.
+          url=$(curl --fail --silent --show-error --output /dev/null --write-out '%{redirect_url}' \
+            --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/octet-stream' "$api_url")
+          if [[ $url != https://* ]]; then
+            echo "::error::GitHub gave no signed link for $name.tar.gz"
+            exit 1
+          fi
+          echo "::add-mask::$url"
+          {
+            echo '#!/usr/bin/env bash'
+            printf '%s=%q\n' name "$name" url "$url" sum "$sum"
+            cat deploy/remote-install
+          } > "$RUNNER_TEMP/install.sh"
+      # Run Command answers "Enable succeeded" and az exits 0 even when the script fails, and it
+      # keeps only the last 4096 bytes of the output. So the step passes on the last line that
+      # deploy/remote-install prints.
+      - name: Install on the VM
+        run: |
+          az vm run-command invoke --resource-group lumio --name lumio --command-id RunShellScript \
+            --scripts @"$RUNNER_TEMP/install.sh" --query 'value[0].message' --output tsv | tee "$RUNNER_TEMP/install.log"
+          grep '^differs: ' "$RUNNER_TEMP/install.log" | while read -r line; do echo "::warning::$line"; done || true
+          if ! grep -qx 'exit status: 0' "$RUNNER_TEMP/install.log"; then
+            echo "::error::The install on the VM did not end with exit status 0, see the output above"
+            exit 1
+          fi
+      # Proves that the new version answers through Cloudflare and Caddy.
+      - name: Check the live version
+        run: |
+          version=${TAG#v}
+          for _ in 1 2 3 4 5 6; do
+            live=$(curl --fail --silent --max-time 20 https://api.lumiopos.com/openapi.json | jq -r .info.version || true)
+            if [[ $live == "$version" ]]; then
+              echo "https://api.lumiopos.com runs $live"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::https://api.lumiopos.com/openapi.json says '$live', not $version"
+          exit 1

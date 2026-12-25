@@ -1,5 +1,7 @@
 use axum::{Json, extract::State, response::Response};
-use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
+use sea_orm::{
+    ActiveModelTrait, EntityTrait, IntoActiveModel, QuerySelect, Set, sea_query::LockType,
+};
 use serde::Deserialize;
 use serde_json::json;
 use utoipa::ToSchema;
@@ -8,7 +10,7 @@ use super::{
     envelope::{Meta, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyRequest, NotSignedIn, PayloadTooLarge,
-        WriteRefused, database_error,
+        TenantSettingWriteRefused, database_error,
     },
     fields::display_text,
     json::ApiJson,
@@ -17,7 +19,7 @@ use super::{
     subscription::utc_text,
 };
 use crate::{
-    audit::{Actor, Changes},
+    audit::Changes,
     db::{Database, TenantTx, entity::tenant},
     permission::Permission,
 };
@@ -82,8 +84,12 @@ impl From<tenant::Model> for Tenant {
 }
 
 // The tenant of a live session always has its row, so none is a bug.
-async fn load(tx: &TenantTx) -> Result<tenant::Model, ApiError> {
-    tenant::Entity::find_by_id(tx.tenant_id())
+async fn load(tx: &TenantTx, lock: bool) -> Result<tenant::Model, ApiError> {
+    let mut select = tenant::Entity::find_by_id(tx.tenant_id());
+    if lock {
+        select = select.lock(LockType::NoKeyUpdate);
+    }
+    select
         .one(tx)
         .await
         .map_err(database_error)?
@@ -115,7 +121,7 @@ pub(super) async fn get_tenant(
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
         .map_err(database_error)?;
-    let row = load(&tx).await?;
+    let row = load(&tx, false).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(TenantBody::new(row.into(), Meta::default())))
 }
@@ -126,7 +132,7 @@ pub(super) async fn get_tenant(
     operation_id = "updateTenant",
     tag = super::TENANT_TAG,
     summary = "Rename the tenant",
-    description = "Changes the business name. It needs `outlets.manage`. A tenant in `read_only` gets 403 `E-100010`. A name equal to the current one changes nothing and records no audit entry. Issued invoices keep the name they were issued with. The write is recorded as `tenant.update`.",
+    description = "Changes the business name. It needs `outlets.manage`, and a user who works in some outlets only gets 403 `E-180002`, because the name applies in every outlet. A tenant in `read_only` gets 403 `E-100010`. A name equal to the current one changes nothing and records no audit entry. Issued invoices keep the name they were issued with. The write is recorded as `tenant.update`.",
     request_body(
         content = TenantUpdate,
         description = "The new name.",
@@ -137,7 +143,7 @@ pub(super) async fn get_tenant(
         (status = OK, description = "The tenant after the change.", body = TenantBody),
         (status = BAD_REQUEST, response = inline(InvalidBodyRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(WriteRefused)),
+        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
@@ -149,6 +155,7 @@ pub(super) async fn update_tenant(
     body: Result<ApiJson<TenantUpdate>, Response>,
 ) -> Result<Json<TenantBody>, Response> {
     principal.require(Permission::OutletsManage)?;
+    principal.require_all_outlets()?;
     let ApiJson(body) = body?;
     let name = display_text(body.name, "name", NAME_MAX)?;
 
@@ -156,7 +163,7 @@ pub(super) async fn update_tenant(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let row = load(&tx).await?;
+    let row = load(&tx, true).await?;
     let row = if row.name == name {
         row
     } else {
@@ -168,7 +175,7 @@ pub(super) async fn update_tenant(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "tenant.update",
                 "tenant",
                 tx.tenant_id(),

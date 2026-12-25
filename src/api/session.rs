@@ -43,6 +43,9 @@ pub(super) struct Session {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f")
     )]
     staff_id: String,
+    /// The name of the staff profile now, not the name it had at sign-in.
+    #[schema(min_length = 1, examples("Siti Rahayu"))]
+    staff_name: String,
     /// The email of the account, lowercase.
     #[schema(examples("siti@warungsiti.example"))]
     email: String,
@@ -67,6 +70,9 @@ pub(super) struct Session {
     permissions: Vec<String>,
     #[schema(schema_with = outlet_ids)]
     outlet_ids: Vec<String>,
+    /// True when the profile works in every outlet, the ones opened later included.
+    #[schema(examples(false))]
+    has_all_outlets: bool,
     #[schema(schema_with = subscription_status)]
     subscription_status: SubscriptionStatus,
 }
@@ -95,6 +101,8 @@ pub(super) struct SessionBody {
 
 impl SessionBody {
     pub(super) fn new(session: identity::Session, subscription_status: SubscriptionStatus) -> Self {
+        let person = *session.person;
+        let has_all_outlets = person.has_all_outlets();
         Self {
             success: true,
             message: "OK.",
@@ -102,8 +110,9 @@ impl SessionBody {
             errors: [],
             result: Session {
                 account_id: session.account_id.to_string(),
-                tenant_id: session.tenant_id.to_string(),
-                staff_id: session.staff_id.to_string(),
+                tenant_id: person.tenant_id.to_string(),
+                staff_id: person.staff_id.to_string(),
+                staff_name: person.staff_name,
                 email: session.email,
                 csrf_token: session.csrf_token.map(|token| token.as_str().to_owned()),
                 idle_expires_at: session.idle_expires_at,
@@ -112,8 +121,9 @@ impl SessionBody {
                     id: session.role.id.to_string(),
                     name: session.role.name,
                 },
-                permissions: session.permissions,
-                outlet_ids: session.outlet_ids.iter().map(Uuid::to_string).collect(),
+                permissions: person.permissions,
+                outlet_ids: person.outlet_ids.iter().map(Uuid::to_string).collect(),
+                has_all_outlets,
                 subscription_status,
             },
         }
@@ -129,6 +139,7 @@ fn result() -> Schema {
             "accountId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9d",
             "tenantId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e",
             "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f",
+            "staffName": "Siti Rahayu",
             "email": "siti@warungsiti.example",
             "csrfToken": "3f2a9c4e8b1d7f605a2c9e4b8d1f7a3c6e0b5d9f2a4c8e1b7d3f6a0c5e9b2d48",
             "idleExpiresAt": "2026-12-19T09:30:00.000Z",
@@ -136,6 +147,7 @@ fn result() -> Schema {
             "role": {"id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca1", "name": "Owner"},
             "permissions": ["sales.sell", "shifts.open"],
             "outletIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"],
+            "hasAllOutlets": false,
             "subscriptionStatus": subscription::example(),
         })])
         .into()
@@ -188,7 +200,7 @@ fn outlet_ids() -> Schema {
                 .examples(["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"]),
         )
         .description(Some(
-            "The outlets the user may act in. A profile that works in all outlets lists every outlet of the tenant.",
+            "The outlets the user may act in. A profile that works in all outlets lists every outlet of the tenant. Archived outlets are included, and `isActive` of `listOutlets` tells them apart. A change to an archived outlet, its settings or its stock answers `E-180004`, but its sales can still be refunded and its shifts force-closed.",
         ))
         .examples([serde_json::json!(["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"])])
         .into()

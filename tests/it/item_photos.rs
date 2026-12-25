@@ -1,10 +1,20 @@
 // `uploadItemPhoto`, `deleteItemPhoto`, the thumbnail job and the cleanup job, against a stand-in
 // of the blob container (`tests/common/blob.rs`).
 
-use axum::http::{Method, StatusCode};
+use std::{convert::Infallible, time::Duration};
+
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode, header},
+};
 use image::{ImageFormat, RgbImage};
 use lumio_api::Runner;
 use serde_json::{Value, json};
+use tokio::{
+    sync::mpsc::{UnboundedSender, unbounded_channel},
+    task::JoinSet,
+};
+use tokio_stream::StreamExt;
 
 use crate::common::{
     self, EMAIL, Reply, SignedIn, assert_error,
@@ -296,6 +306,42 @@ async fn a_file_that_cannot_be_a_photo_is_refused_and_nothing_is_stored() {
     assert_eq!(shop.f.count("item_photo").await, 0);
     assert_eq!(shop.f.count("photo_blob_deletion").await, 0);
     assert_eq!(shop.f.audit_entries("item_photo.upload").await, 0);
+
+    // Exactly 5 MiB is stored.
+    let mut full = png(32, 32);
+    full.resize(5 * 1024 * 1024, 0);
+    ok(&shop.upload(201, "image/png", full).await);
+}
+
+#[tokio::test]
+async fn the_stored_file_has_no_metadata_and_nothing_behind_the_image() {
+    const PLACE: &[u8] = b"GPS -0.502106, 117.153709";
+    let mut shop = Shop::open().await;
+    // An EXIF segment that turns the picture a quarter and names a place, and the place again
+    // behind the end of the image.
+    let exif = [
+        b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".as_slice(),
+        PLACE,
+    ]
+    .concat();
+    let mut bytes = jpeg(640, 320);
+    let mut segment = vec![0xff, 0xe1];
+    segment.extend_from_slice(&(exif.len() as u16 + 2).to_be_bytes());
+    segment.extend(exif);
+    bytes.splice(2..2, segment);
+    bytes.extend_from_slice(PLACE);
+
+    ok(&shop.upload(201, "image/jpeg", bytes).await);
+    let upload = shop.upload_id().await;
+    let stored = shop.blob.get(&shop.blob_name(&upload, "original")).unwrap();
+    assert!(!stored.bytes.windows(PLACE.len()).any(|part| part == PLACE));
+    let (_, after) = shop.f.audit_values("item_photo.upload").await;
+    assert_eq!(after.unwrap()["sizeBytes"], stored.bytes.len());
+
+    // The orientation is kept, so the thumbnail is upright.
+    shop.make_thumbnails().await;
+    let thumbnail = shop.blob.get(&shop.blob_name(&upload, "160.jpg")).unwrap();
+    assert_eq!(dimensions(&thumbnail.bytes), (160, 320));
 }
 
 #[tokio::test]
@@ -424,6 +470,43 @@ async fn an_item_that_is_not_on_sale_is_not_stamped_by_its_photo() {
     assert_eq!(shop.version().await, version);
 }
 
+// An upload that sends nothing and says on `reading` when the API starts to read it.
+fn stalled_upload(owner: &SignedIn, reading: &UnboundedSender<()>) -> Request<Body> {
+    let reading = reading.clone();
+    let chunks = tokio_stream::iter(std::iter::once(()).map(move |()| {
+        reading.send(()).unwrap();
+        Ok::<_, Infallible>(Vec::new())
+    }));
+    Request::put(photo_path(201))
+        .header(header::COOKIE, &owner.cookie)
+        .header("x-csrf-token", &owner.csrf)
+        .header(header::CONTENT_TYPE, "image/png")
+        .body(Body::from_stream(chunks.chain(tokio_stream::pending())))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_ninth_upload_at_once_answers_503_before_its_body_is_read() {
+    let shop = Shop::open().await;
+    let (reading, mut read) = unbounded_channel();
+    let mut held = JoinSet::new();
+    for _ in 0..8 {
+        let (app, request) = (shop.f.app.clone(), stalled_upload(&shop.owner, &reading));
+        held.spawn(async move { common::send(&app, request).await });
+        read.recv().await.unwrap();
+    }
+
+    let ninth = common::send(&shop.f.app, stalled_upload(&shop.owner, &reading));
+    let reply = tokio::time::timeout(Duration::from_secs(10), ninth)
+        .await
+        .expect("a full room refuses and does not read");
+    assert_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "E-210019", "_root");
+    assert!(read.try_recv().is_err());
+
+    held.shutdown().await;
+    ok(&shop.upload(201, "image/png", png(64, 64)).await);
+}
+
 #[tokio::test]
 async fn without_photo_storage_an_upload_answers_503_and_a_delete_still_works() {
     let mut shop = Shop::open().await;
@@ -448,11 +531,20 @@ async fn without_photo_storage_an_upload_answers_503_and_a_delete_still_works() 
 
 #[tokio::test]
 async fn an_upload_the_storage_refuses_leaves_no_photo_and_its_cleanup_row_is_removed_later() {
+    let (logs, _guard) = capture_logs();
     let mut shop = Shop::open().await;
     shop.blob
         .fail(Method::PUT, Some(StatusCode::INTERNAL_SERVER_ERROR));
     let reply = shop.upload(201, "image/png", png(64, 64)).await;
     assert_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "E-210019", "_root");
+    // The cause raises the alert, although the answer itself is only a warning.
+    let cause = logs
+        .text()
+        .lines()
+        .find(|line| line.contains("the photo was not stored"))
+        .unwrap()
+        .to_owned();
+    assert!(cause.contains(r#""level":"ERROR""#), "{cause}");
     assert_eq!(shop.f.count("item_photo").await, 0);
     assert_eq!(shop.f.audit_entries("item_photo.upload").await, 0);
     assert_eq!(shop.item(201).await["photo"], Value::Null);

@@ -16,7 +16,7 @@ use sea_orm::{
 use sqlx::{PgConnection, PgPool, Row, error::DatabaseError};
 use tower::ServiceExt;
 
-use crate::common::{DEVICE_KEY_A, KEPT_TABLES, TestDb, billing, key_der, run, scalar};
+use crate::common::{DEVICE_KEY_A, KEPT_TABLES, TestDb, app_parts, key_der, run, scalar};
 
 const NAMED_TABLES: [&str; 14] = [
     "tenant",
@@ -34,7 +34,7 @@ const NAMED_TABLES: [&str; 14] = [
     "modifier_option",
     "stock_count",
 ];
-const TABLES: [&str; 56] = [
+const TABLES: [&str; 57] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -91,24 +91,38 @@ const TABLES: [&str; 56] = [
     "push_outbox",
     "invoice",
     "invoice_line",
+    "expense",
 ];
-// The app role inserts into these and cannot read the rows back. `sync_quarantine` has a column
-// grant for the day-close counts, which never reaches the operation.
+// The app role inserts into these and cannot read the rows back. `sync_quarantine` has column
+// grants for the day-close counts, the repeat check and the budget, which never reach the
+// operation.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
-// Sign-up runs before a tenant exists, and the log of Lumio staff belongs to no tenant, so these sit
-// outside row-level security. The app role has no grant on them and reaches them only through the
-// identity_* and operator_* functions.
-const IDENTITY_TABLES: [&str; 6] = [
+// Sign-up runs before a tenant exists, and Lumio staff and their log belong to no tenant, so these
+// sit outside row-level security. The app role has no grant on them and reaches them only through
+// the identity_* functions. lumio_operator reaches the platform_* ones.
+const IDENTITY_TABLES: [&str; 11] = [
     "account",
     "credential",
     "pending_registration",
     "platform_audit",
+    "platform_recovery_code",
+    "platform_role",
+    "platform_session",
+    "platform_setup_link",
+    "platform_staff",
     "registration_failure",
     "reset_token",
 ];
-// The commands of Lumio staff, which only lumio_operator may execute.
-const OPERATOR_FUNCTIONS: [&str; 1] = ["operator_mark_invoice_paid"];
-const IDENTITY_FUNCTIONS: [&str; 39] = [
+// What Lumio staff do with the data of tenants, which only lumio_operator may execute.
+const OPERATOR_FUNCTIONS: [&str; 6] = [
+    "operator_invoice_total",
+    "operator_invoices",
+    "operator_mark_invoice_paid",
+    "operator_tenant_outlets",
+    "operator_tenant_owners",
+    "operator_tenants",
+];
+const IDENTITY_FUNCTIONS: [&str; 40] = [
     "identity_accept_invitation",
     "identity_billing_due_tenants",
     "identity_change_password",
@@ -135,6 +149,7 @@ const IDENTITY_FUNCTIONS: [&str; 39] = [
     "identity_purge_enrolment_code",
     "identity_purge_invitation",
     "identity_purge_pending_registration",
+    "identity_purge_platform_audit",
     "identity_purge_push",
     "identity_purge_registration_failure",
     "identity_purge_sync_change",
@@ -178,6 +193,7 @@ struct Hierarchy {
     refund: Uuid,
     push_token: Uuid,
     invoice: Uuid,
+    expense: Uuid,
 }
 
 impl TestDb {
@@ -409,7 +425,12 @@ impl TestDb {
                               operation)
                          select tenant_id, id, epoch::text, 2, gen_random_uuid(), 'E-200002',
                                 outlet_id, '{}'
-                         from d returning tenant_id)
+                         from d returning tenant_id),
+                  ex as (insert into expense
+                             (tenant_id, id, outlet_id, business_date, kind, amount, create_hash)
+                         select tenant_id, gen_random_uuid(), id, date '2026-12-20', 'rent', 5000,
+                                decode(repeat('00', 32), 'hex')
+                         from o returning tenant_id, id)
              select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device,
                     r.id as role, s.id as staff, a.id as audit_event, te.id as tender,
                     di.id as discount, dp.id as printer, ca.id as category, it.id as item,
@@ -417,10 +438,11 @@ impl TestDb {
                     sh.id as shift, cm.id as cash_movement, soo.id as shift_orphan_op,
                     sm.id as stock_movement, sr.id as stock_receipt, cnt.id as stock_count,
                     sa.id as sale, sal.id as sale_line, sate.id as sale_tender, rf.id as refund,
-                    pt.id as push_token, inv.id as invoice
+                    pt.id as push_token, inv.id as invoice,
+                    ex.id as expense
              from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
                   ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sh, cm, soo, sa, sal, salm, sald, sat,
-                  sate, rf, rfl, dsr, disr, sl, sr, sm, cnt, cntl, pt, po, inv, invl, sq",
+                  sate, rf, rfl, dsr, disr, sl, sr, sm, cnt, cntl, pt, po, inv, invl, sq, ex",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -455,6 +477,7 @@ impl TestDb {
             refund: row.get("refund"),
             push_token: row.get("push_token"),
             invoice: row.get("invoice"),
+            expense: row.get("expense"),
         }
     }
 }
@@ -586,7 +609,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                    and not (c.relname in ('invitation', 'device_enrolment_code', 'sync_change',
                                           'item_photo', 'photo_blob_deletion', 'device',
                                           'push_token', 'push_outbox', 'subscription',
-                                          'invoice', 'outlet')
+                                          'invoice', 'invoice_line', 'outlet', 'tenant')
                             and p.polname = 'platform_read' and p.polcmd = 'r' and p.polpermissive
                             and p.polroles = array['lumio_owner'::regrole::oid]
                             and pg_get_expr(p.polqual, p.polrelid) = 'true'
@@ -716,13 +739,13 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
            and c.relname <> '_sqlx_migrations'
            and has_column_privilege('lumio_app', c.oid, a.attnum, p.privilege)
            and ((a.attname in ('created_at', 'updated_at')
-                 -- The movement time is the till clock, a refund takes the server clock once its locks are held, and `received_at` is the server's.
+                 -- The movement time is the till clock, a refund takes the server clock once its locks are held or the till clock, and `received_at` is the server's.
                  and not (c.relname in ('cash_movement', 'refund') and a.attname = 'created_at'
                           and p.privilege = 'INSERT'))
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version', 'shift', 'cash_movement', 'stock_movement', 'stock_receipt', 'stock_count', 'sale', 'sale_line', 'sale_tender', 'refund')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'modifier_option', 'recipe_version', 'shift', 'cash_movement', 'stock_movement', 'stock_receipt', 'stock_count', 'sale', 'sale_line', 'sale_tender', 'refund', 'expense')))
                 -- A generated column would refuse the write anyway, and a grant on it is a mistake.
                 or a.attgenerated <> ''
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
@@ -1184,6 +1207,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("refund", a.refund),
         ("push_token", a.push_token),
         ("invoice", a.invoice),
+        ("expense", a.expense),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -1279,7 +1303,7 @@ async fn a_snapshot_transaction_reads_one_state_and_writes_nothing() {
 }
 
 #[tokio::test]
-async fn the_quarantine_counts_are_readable_for_the_current_tenant_and_the_operation_is_not() {
+async fn the_quarantine_keys_are_readable_for_the_current_tenant_and_the_operation_is_not() {
     let test_db = TestDb::start().await;
     let a = test_db.seed("A").await;
     test_db.seed("B").await;
@@ -1288,7 +1312,9 @@ async fn the_quarantine_counts_are_readable_for_the_current_tenant_and_the_opera
     let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
     let rows = tx
         .query_all_raw(raw(
-            "select tenant_id as id, outlet_id, op_created_at, received_at from sync_quarantine",
+            "select tenant_id as id, outlet_id, op_created_at, received_at, device_id, created_epoch,
+                    sequence, op_id, payload_hash, stored_bytes
+             from sync_quarantine",
             [],
         ))
         .await
@@ -1298,11 +1324,18 @@ async fn the_quarantine_counts_are_readable_for_the_current_tenant_and_the_opera
         rows[0].try_get::<Option<Uuid>>("", "outlet_id").unwrap(),
         Some(a.outlet)
     );
+    // The seed names no hash, as a binary from before the column does, and still counts.
+    assert_eq!(
+        rows[0]
+            .try_get::<Option<Vec<u8>>>("", "payload_hash")
+            .unwrap(),
+        None
+    );
+    assert_eq!(rows[0].try_get::<i32>("", "stored_bytes").unwrap(), 1024);
     drop(tx);
 
     for sql in [
         "select operation from sync_quarantine",
-        "select op_id as id from sync_quarantine",
         "select code from sync_quarantine",
         "select * from sync_quarantine",
     ] {
@@ -1472,6 +1505,10 @@ async fn inserts_for_another_tenant_are_rejected() {
              (tenant_id, refund_id, sale_id, sale_line_id, quantity, amount, tax_amount,
               stock_action)
          values ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1, 0, 0, 'waste')",
+        "insert into expense
+             (tenant_id, id, outlet_id, business_date, kind, amount, create_hash)
+         values ($1, gen_random_uuid(), $2, date '2026-12-20', 'rent', 1,
+                 decode(repeat('00', 32), 'hex'))",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -1611,17 +1648,14 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update item_unavailable_outlet set outlet_id = outlet_id",
         "truncate item_unavailable_outlet",
         // A group keeps its key and its hash and is never deleted, and an option keeps its id and
-        // its group and is archived and never deleted, because an old sale names them. The server
-        // makes the id of an option. The deltas of an option and the groups of an item are replaced
-        // by delete and insert.
+        // its group and is archived and never deleted, because an old sale names them. The deltas of
+        // an option and the groups of an item are replaced by delete and insert.
         "update modifier_group set id = gen_random_uuid()",
         "update modifier_group set tenant_id = tenant_id",
         "update modifier_group set create_hash = decode(repeat('01', 32), 'hex')",
         "update modifier_group set created_at = now()",
         "delete from modifier_group",
         "truncate modifier_group",
-        "insert into modifier_option (tenant_id, id, group_id, name, price_delta, is_active, position)
-         select tenant_id, gen_random_uuid(), group_id, 'Id', 0, true, 1 from modifier_option",
         "update modifier_option set id = gen_random_uuid()",
         "update modifier_option set tenant_id = tenant_id",
         "update modifier_option set group_id = group_id",
@@ -1688,8 +1722,6 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
          select tenant_id, push_token_id, 'low_stock', now() + interval '1 day' from push_outbox",
         "truncate push_outbox",
         // A shift keeps its key, its till, its day and its opening, and a till never deletes one.
-        // The sum of the cash refunds is updated by a refund and never inserted, and the cash of
-        // the sales is written by the sales operations.
         "update shift set id = gen_random_uuid()",
         "update shift set tenant_id = tenant_id",
         "update shift set outlet_id = outlet_id",
@@ -1699,15 +1731,11 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update shift set open_received_at = now()",
         "update shift set opened_by = opened_by",
         "update shift set opening_float = 1",
-        "insert into shift
-             (tenant_id, id, outlet_id, device_id, business_date, opened_at, opened_by,
-              opening_float, cash_refunds)
-         select tenant_id, gen_random_uuid(), outlet_id, id, date '2026-12-20', now(), $3, 0, 5
-         from device",
         "delete from shift",
         "truncate shift",
         // A movement is never changed or deleted, and the server sets the time it arrived.
         "update cash_movement set amount = 1",
+        "update cash_movement set reason = reason",
         "update cash_movement set shift_id = shift_id",
         "update cash_movement set received_at = now()",
         "delete from cash_movement",
@@ -1752,6 +1780,7 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
          from sale",
         "update sale_line set quantity = 9",
         "update sale_line set cost_e4 = 1",
+        "update sale_line set is_pass_through = true",
         "delete from sale_line",
         "truncate sale_line",
         "update sale_line_modifier set price_delta = 1",
@@ -1768,10 +1797,12 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update refund set total_amount = 1",
         "update refund set note = 'x'",
         "update refund set created_at = now()",
+        "update refund set flags = '{}'",
         "delete from refund",
         "truncate refund",
         "update refund_line set amount = 1",
         "update refund_line set stock_action = 'waste'",
+        "update refund_line set counted_amount = 0",
         "delete from refund_line",
         "truncate refund_line",
         "update sale_line set refunded_amount = 1, total_amount = 1",
@@ -1965,6 +1996,23 @@ async fn the_app_role_can_only_read_the_subscription_and_choose_its_interval() {
     let rows = subscription::Entity::find().all(&tx).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].billing_interval.as_deref(), Some("yearly"));
+}
+
+#[tokio::test]
+async fn the_schema_refuses_a_cash_reason_it_does_not_know() {
+    let test_db = TestDb::start().await;
+    test_db.seed("A").await;
+    // As the superuser: a CHECK constraint binds every role.
+    let mut superuser = test_db.connect("postgres").await;
+    let error = sqlx::query("update cash_movement set reason = 'x'")
+        .execute(&mut superuser)
+        .await
+        .unwrap_err();
+    assert_sqlstate(&error, "23514");
+    assert_eq!(
+        database_error(&error).constraint(),
+        Some("cash_movement_reason_check")
+    );
 }
 
 // The rules that no route may break, so the schema holds them whatever a route does.
@@ -2206,6 +2254,40 @@ async fn the_schema_holds_the_rules_of_discounts() {
             "23514",
             "discount_create_hash_check",
         ),
+        (
+            "update discount set starts_on = '2026-12-24', ends_on = '2026-12-23' where tenant_id = $1",
+            "23514",
+            "discount_period_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, scope, buy_quantity, get_quantity, create_hash)
+             values ($1, gen_random_uuid(), 'No items', 'buy_get', 'line', 2, 1, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, scope, buy_quantity, get_quantity, item_ids, create_hash)
+             values ($1, gen_random_uuid(), 'Empty', 'buy_get', 'line', 2, 1, '{}', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, scope, buy_quantity, get_quantity, item_ids, create_hash)
+             values ($1, gen_random_uuid(), 'None free', 'buy_get', 'line', 2, 0, array[gen_random_uuid()], decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, scope, buy_quantity, get_quantity, item_ids, create_hash)
+             values ($1, gen_random_uuid(), 'Whole order', 'buy_get', 'order', 2, 1, array[gen_random_uuid()], decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_buy_get_check",
+        ),
+        (
+            "update discount set buy_quantity = 2 where tenant_id = $1",
+            "23514",
+            "discount_value_check",
+        ),
         // Names are compared ignoring letter case, inside one tenant.
         (
             "insert into discount (tenant_id, id, name, kind, amount, scope, create_hash)
@@ -2250,6 +2332,75 @@ async fn the_schema_holds_the_rules_of_discounts() {
     .execute(&mut superuser)
     .await
     .unwrap();
+}
+
+// The rules that no route may break, so the schema holds them whatever a route does.
+#[tokio::test]
+async fn the_schema_holds_the_rules_of_expenses() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let mut superuser = test_db.connect("postgres").await;
+    let insert = |kind: &str, amount: i64, note: &str, hash: &str| {
+        format!(
+            "insert into expense (tenant_id, id, business_date, kind, amount, note, create_hash)
+             values ($1, gen_random_uuid(), date '2026-12-20', '{kind}', {amount}, {note},
+                     decode({hash}, 'hex'))"
+        )
+    };
+    let hash = "repeat('00', 32)";
+
+    for (sql, constraint) in [
+        (insert("tax", 1, "null", hash), "expense_kind_check"),
+        (insert("rent", 0, "null", hash), "expense_amount_check"),
+        (
+            insert("rent", 10_000_000_000_001, "null", hash),
+            "expense_amount_check",
+        ),
+        (insert("other", 1, "null", hash), "expense_note_check"),
+        (insert("rent", 1, "''", hash), "expense_note_length_check"),
+        (
+            insert("rent", 1, "repeat('a', 201)", hash),
+            "expense_note_length_check",
+        ),
+        (
+            insert("rent", 1, "null", "'00'"),
+            "expense_create_hash_check",
+        ),
+    ] {
+        let error = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(a.tenant)
+            .execute(&mut superuser)
+            .await
+            .expect_err(&sql);
+        assert_sqlstate(&error, "23514");
+        assert_eq!(
+            database_error(&error).constraint(),
+            Some(constraint),
+            "{sql}"
+        );
+    }
+    // The ends of the amount and of the note are valid.
+    for sql in [
+        insert("other", 1, "'a'", hash),
+        insert("wages", 10_000_000_000_000, "repeat('a', 200)", hash),
+        insert("utilities", 1, "null", hash),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(a.tenant)
+            .execute(&mut superuser)
+            .await
+            .unwrap();
+    }
+
+    // A cost is never edited.
+    let tx = TenantTx::begin(&test_db.database(), a.tenant)
+        .await
+        .unwrap();
+    assert_denied(
+        tx.execute_raw(raw("update expense set amount = 1", []))
+            .await
+            .unwrap_err(),
+    );
 }
 
 // The rules that no route may break, so the schema holds them whatever a route does.
@@ -2342,6 +2493,30 @@ async fn the_schema_holds_the_rules_of_categories_and_items() {
              values ($1, gen_random_uuid(), 'Short', 1000, 'pcs', false, true, decode('00', 'hex'))",
             "23514",
             "item_create_hash_check",
+        ),
+        (
+            "insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, sale_kind, create_hash)
+             values ($1, gen_random_uuid(), 'Unknown', 1000, 'pcs', false, true, 'x', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_sale_kind_check",
+        ),
+        // A service hands money on, and `is_taxed` is true by default.
+        (
+            "insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, sale_kind, create_hash)
+             values ($1, gen_random_uuid(), 'Top-up', 1000, 'pcs', false, true, 'pass_through', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_sale_kind_service_check",
+        ),
+        // A cost is not negative and has 13 digits at most.
+        (
+            "update item set cost_e4 = -1 where tenant_id = $1",
+            "23514",
+            "item_cost_e4_check",
+        ),
+        (
+            "update item set cost_e4 = 10000000000000 where tenant_id = $1",
+            "23514",
+            "item_cost_e4_check",
         ),
         // A barcode is 1 to 64 printable ASCII characters without a space.
         (
@@ -3229,11 +3404,6 @@ async fn the_schema_holds_the_rules_of_stock() {
             "stock_count_line_difference_milli_check",
         ),
         (
-            "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, gen_random_uuid(), 'Item', 5000, 6000, 1000, 0, null from stock_count_line where tenant_id = $1".to_owned(),
-            "23514",
-            "stock_count_line_movement_id_check",
-        ),
-        (
             "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, gen_random_uuid(), 'Item', 5000, 5000, 0, 0, gen_random_uuid() from stock_count_line where tenant_id = $1".to_owned(),
             "23514",
             "stock_count_line_movement_id_check",
@@ -3364,6 +3534,8 @@ async fn the_change_log_takes_each_pulled_entity_and_refuses_another() {
         "modifier_group",
         "modifier",
         "cash_refund",
+        "ingredient",
+        "sale_refund",
     ]
     .into_iter()
     .enumerate()
@@ -4333,15 +4505,7 @@ async fn tenant_tx_holds_one_connection_for_its_whole_life() {
 #[tokio::test]
 async fn readiness_answers_the_documented_200_when_the_database_answers() {
     let test_db = TestDb::start().await;
-    let app = lumio_api::app(
-        test_db.database(),
-        lumio_api::WebOrigin::parse("https://app.lumio.test").unwrap(),
-        lumio_api::MailTransport::log(),
-        lumio_api::PinIterations::DEFAULT,
-        lumio_api::MinVersions::default(),
-        None,
-        billing(),
-    );
+    let app = lumio_api::app(app_parts(test_db.database()));
     let response = app
         .oneshot(Request::get("/health/ready").body(Body::empty()).unwrap())
         .await
@@ -4437,10 +4601,9 @@ async fn the_schema_holds_the_rules_of_refunds() {
             refund("cash", "wrong_item", "null", "null", 0, 0),
             "refund_cash_shift_check",
         ),
-        // The reason `other` has a note.
         (
-            refund("bank_transfer", "other", "null", "null", 0, 0),
-            "refund_note_check",
+            "update refund set flags = '{value_out_of_range}' where tenant_id = $1".to_owned(),
+            "refund_flags_check",
         ),
         // The tax is inside the amount.
         (
@@ -4454,6 +4617,10 @@ async fn the_schema_holds_the_rules_of_refunds() {
         (line(1, 10, 11), "refund_line_tax_amount_check"),
         (line(0, 10, 1), "refund_line_quantity_check"),
         (line(1, -1, 0), "refund_line_amount_check"),
+        (
+            "update refund_line set counted_amount = -1 where tenant_id = $1".to_owned(),
+            "refund_line_counted_amount_check",
+        ),
         // A line never refunds more than it sold.
         (
             "update sale_line set refunded_quantity = quantity + 1 where tenant_id = $1".to_owned(),
@@ -4479,10 +4646,12 @@ async fn the_schema_holds_the_rules_of_refunds() {
     }
 
     // The ends of the ranges are valid: a refund of nothing, a non-cash refund with no shift, and a
-    // line that refunds all it sold.
+    // line that refunds all it sold. So are the reason `other` with no note and a shift that is not
+    // there, which a till can push.
     for sql in [
         refund("bank_transfer", "wrong_item", "null", "null", 0, 0),
         refund("bank_transfer", "other", "'Wrong size'", "null", 100, 100),
+        refund("cash", "other", "null", "gen_random_uuid()", 100, 100),
         "update sale_line set refunded_quantity = quantity, refunded_amount = total_amount
          where tenant_id = $1"
             .to_owned(),
@@ -5052,6 +5221,11 @@ const SMALL_PARENTS: [&str; 8] = [
     "account",
 ];
 
+// Tables with a row for each event, refund or stock movement, that have a key to `staff`. Only
+// `staff` is checked among the small parents, because only it has keys from large tables, and
+// `deleteStaff` reads them for each profile it deletes.
+const LARGE_CHILDREN: [&str; 3] = ["audit_event", "refund", "stock_movement"];
+
 // Every table `identity_delete_tenant` has to delete from: the ones with a tenant_id and the tenant,
 // except the kept ones. A reset token has no tenant of its own and goes with its account.
 async fn deleted_tables(superuser: &mut PgConnection) -> Vec<String> {
@@ -5183,7 +5357,7 @@ async fn the_tenant_delete_names_every_table_of_the_tenant_and_each_child_before
 }
 
 #[tokio::test]
-async fn every_key_to_a_large_table_has_an_index_that_leads_with_its_columns() {
+async fn every_key_to_or_from_a_large_table_has_an_index_that_leads_with_its_columns() {
     let test_db = TestDb::start().await;
     let mut superuser = test_db.connect("postgres").await;
     let tables = deleted_tables(&mut superuser).await;
@@ -5210,7 +5384,9 @@ async fn every_key_to_a_large_table_has_an_index_that_leads_with_its_columns() {
             columns,
             ..
         } = key;
-        if SMALL_PARENTS.contains(&parent.as_str()) || !tables.contains(&parent) {
+        let small = SMALL_PARENTS.contains(&parent.as_str())
+            && !(parent == "staff" && LARGE_CHILDREN.contains(&child.as_str()));
+        if small || !tables.contains(&parent) {
             continue;
         }
         checked += 1;
@@ -5588,4 +5764,185 @@ async fn only_the_owner_inside_the_tenant_delete_removes_a_started_business_day(
         assert_eq!(deleted.rows_affected(), removed, "{role}");
         run(&mut superuser, "rollback").await;
     }
+}
+
+#[tokio::test]
+async fn the_price_permission_goes_to_the_roles_that_hold_the_discount_one() {
+    let test_db = TestDb::migrated_to(20261223000020).await;
+    let mut superuser = test_db.connect("postgres").await;
+    run(
+        &mut superuser,
+        "with t as (insert into tenant (name) values ('A') returning id),
+              i as (insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, create_hash)
+                    select id, gen_random_uuid(), 'Es teh', 8000, 'pcs', false, true,
+                           decode(repeat('00', 32), 'hex')
+                    from t)
+         insert into role (tenant_id, name, is_owner, permissions)
+         select t.id, r.name, r.is_owner, r.permissions::text[]
+         from t, (values ('Owner', true, '{shifts.open,sales.manual-discount}'),
+                         ('Manager', false, '{shifts.open,sales.manual-discount}'),
+                         ('Cashier', false, '{shifts.open}')) as r (name, is_owner, permissions)",
+    )
+    .await;
+
+    db::migrate(&test_db.url("lumio_owner")).await.unwrap();
+
+    let kind: String = scalar(&mut superuser, "select sale_kind from item").await;
+    assert_eq!(kind, "goods");
+    let roles: Vec<(String, Vec<String>, i32)> =
+        sqlx::query_as("select name, permissions, version from role order by name")
+            .fetch_all(&mut superuser)
+            .await
+            .unwrap();
+    let role = |name: &str, permissions: &[&str], version: i32| {
+        let permissions = permissions.iter().map(|&held| held.to_owned()).collect();
+        (name.to_owned(), permissions, version)
+    };
+    assert_eq!(
+        roles,
+        [
+            role("Cashier", &["shifts.open"], 1),
+            role(
+                "Manager",
+                &["shifts.open", "sales.manual-discount", "sales.manual-price"],
+                2
+            ),
+            role("Owner", &["shifts.open", "sales.manual-discount"], 1),
+        ]
+    );
+    let forced: bool = scalar(
+        &mut superuser,
+        "select relforcerowsecurity from pg_class where oid = 'role'::regclass",
+    )
+    .await;
+    assert!(forced);
+}
+
+#[tokio::test]
+async fn the_roles_that_sell_get_refunds_and_stock() {
+    let test_db = TestDb::migrated_to(20261224900001).await;
+    let mut superuser = test_db.connect("postgres").await;
+    run(
+        &mut superuser,
+        "with t as (insert into tenant (name) values ('A') returning id)
+         insert into role (tenant_id, name, is_owner, permissions)
+         select t.id, r.name, r.is_owner, r.permissions::text[]
+         from t, (values ('Owner', true, '{sales.sell}'),
+                         ('Cashier', false, '{sales.sell}'),
+                         ('Senior', false, '{stock.view,sales.sell}'),
+                         ('Full', false, '{sales.sell,sales.refund,stock.view,stock.manage}'),
+                         ('Storekeeper', false, '{catalogue.view}')) as r (name, is_owner, permissions)",
+    )
+    .await;
+
+    db::migrate(&test_db.url("lumio_owner")).await.unwrap();
+
+    let roles: Vec<(String, Vec<String>, i32)> =
+        sqlx::query_as("select name, permissions, version from role order by name")
+            .fetch_all(&mut superuser)
+            .await
+            .unwrap();
+    let role = |name: &str, permissions: &[&str], version: i32| {
+        let permissions = permissions.iter().map(|&held| held.to_owned()).collect();
+        (name.to_owned(), permissions, version)
+    };
+    let all = ["sales.sell", "sales.refund", "stock.view", "stock.manage"];
+    assert_eq!(
+        roles,
+        [
+            role("Cashier", &all, 2),
+            role("Full", &all, 1),
+            role("Owner", &["sales.sell"], 1),
+            role(
+                "Senior",
+                &["stock.view", "sales.sell", "sales.refund", "stock.manage"],
+                2
+            ),
+            role("Storekeeper", &["catalogue.view"], 1),
+        ]
+    );
+    let forced: bool = scalar(
+        &mut superuser,
+        "select relforcerowsecurity from pg_class where oid = 'role'::regclass",
+    )
+    .await;
+    assert!(forced);
+}
+
+#[tokio::test]
+async fn a_stored_cost_of_nothing_known_becomes_null() {
+    let test_db = TestDb::migrated_to(20261223000030).await;
+    let mut superuser = test_db.connect("postgres").await;
+    // Without the foreign keys no other row is needed. `seed` writes the newest schema, which this
+    // database does not have yet.
+    sqlx::query("set session_replication_role = replica")
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    // The line 2 took out one item at 0, the line 3 that item and one at 100, and the line 4 one at
+    // 1250. Each has a refund.
+    sqlx::query(
+        "with milk as (insert into item (tenant_id, id, name, unit, is_stocked, is_ingredient,
+                                         is_active, create_hash)
+                       values ($1, gen_random_uuid(), 'Susu', 'ml', true, true, true,
+                               decode(repeat('00', 32), 'hex'))
+                       returning id),
+              level as (insert into stock_level (tenant_id, outlet_id, item_id)
+                        select $1, $2, id from milk),
+              line as (insert into sale_line (tenant_id, sale_id, id, position, item_id, item_name,
+                                              quantity, list_unit_price, line_amount, net_amount,
+                                              total_amount, cost_e4)
+                       select $1, $3, gen_random_uuid(), v.position, $4, 'Es teh', 1, 0, 0, 0, 0,
+                              v.cost_e4
+                       from (values (2, 0), (3, 1000000), (4, 12500000)) as v (position, cost_e4)
+                       returning id, position, cost_e4),
+              refunded as (insert into refund_line (tenant_id, refund_id, sale_id, sale_line_id,
+                                                    quantity, amount, tax_amount, stock_action,
+                                                    cost_e4)
+                           select $1, $5, $3, id, 1, 0, 0, 'waste', cost_e4 from line)
+         insert into stock_movement (tenant_id, outlet_id, item_id, type, quantity_delta_milli,
+                                     unit_cost_e4, average_cost_after_e4, is_negative_after,
+                                     sale_id, sale_line_id, occurred_at, business_date)
+         select $1, $2, case when v.is_milk then milk.id else $4 end, 'sale', -1000, v.cost_e4,
+                v.cost_e4, false, $3, line.id, now(), date '2026-12-20'
+         from (values (2, false, 0), (3, false, 0), (3, true, 1000000), (4, false, 12500000))
+                  as v (position, is_milk, cost_e4)
+         join line using (position)
+         cross join milk",
+    )
+    .bind(Uuid::from_u128(1))
+    .bind(Uuid::from_u128(2))
+    .bind(Uuid::from_u128(3))
+    .bind(Uuid::from_u128(4))
+    .bind(Uuid::from_u128(5))
+    .execute(&mut superuser)
+    .await
+    .unwrap();
+
+    db::migrate(&test_db.url("lumio_owner")).await.unwrap();
+
+    let costs: Vec<(i32, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "select l.position, l.cost_e4, r.cost_e4
+         from sale_line l join refund_line r on r.sale_line_id = l.id
+         order by l.position",
+    )
+    .fetch_all(&mut superuser)
+    .await
+    .unwrap();
+    assert_eq!(
+        costs,
+        [
+            (2, None, None),
+            (3, None, None),
+            (4, Some(12_500_000), Some(12_500_000))
+        ]
+    );
+    let forced: i64 = scalar(
+        &mut superuser,
+        "select count(*) from pg_class
+         where relforcerowsecurity
+             and oid in ('sale_line'::regclass, 'refund_line'::regclass, 'stock_movement'::regclass)",
+    )
+    .await;
+    assert_eq!(forced, 3);
 }

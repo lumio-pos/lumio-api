@@ -121,7 +121,7 @@ async fn signing_in_sets_the_cookie_and_returns_the_session() {
     assert!(is_token(&signed_in.csrf));
     assert_eq!(session["email"], EMAIL);
     assert_eq!(session["role"]["name"], "Owner");
-    assert_eq!(session["permissions"].as_array().unwrap().len(), 35);
+    assert_eq!(session["permissions"].as_array().unwrap().len(), 37);
     let (account, tenant, staff, role, outlet) =
         sqlx::query_as::<_, (String, String, String, String, String)>(
             "select a.id::text, a.tenant_id::text, s.id::text, r.id::text,
@@ -136,6 +136,8 @@ async fn signing_in_sets_the_cookie_and_returns_the_session() {
     assert_eq!(session["accountId"], account);
     assert_eq!(session["tenantId"], tenant);
     assert_eq!(session["staffId"], staff);
+    let name: String = f.scalar("select name::text from staff").await;
+    assert_eq!(session["staffName"], name);
     assert_eq!(session["role"]["id"], role);
     assert_eq!(session["outletIds"], json!([outlet]));
     assert_eq!(session["subscriptionStatus"]["state"], "trial");
@@ -441,6 +443,11 @@ async fn a_change_to_the_profile_applies_at_the_next_request() {
     permissions.sort();
     assert_eq!(reply.body["result"]["role"]["name"], "Manager");
     assert_eq!(permissions, manager_permissions);
+    assert_eq!(reply.body["result"]["hasAllOutlets"], true);
+
+    f.run("update staff set has_all_outlets = false").await;
+    let reply = f.get_session(Some(&signed_in.cookie)).await;
+    assert_eq!(reply.body["result"]["hasAllOutlets"], false);
 
     f.run("update staff set account_id = null").await;
     assert_not_signed_in(&f.get_session(Some(&signed_in.cookie)).await);

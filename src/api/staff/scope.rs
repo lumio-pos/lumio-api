@@ -16,7 +16,7 @@ use crate::{
         TenantTx,
         entity::{outlet, role, staff, staff_outlet},
     },
-    identity::Session,
+    identity::Person,
 };
 
 /// A staff profile with what a write needs to decide on it.
@@ -29,24 +29,24 @@ pub(super) struct Target {
 
 // A caller who works in all outlets sees every profile. One who works in some outlets sees a
 // profile that does not work in all of them and shares an outlet with the caller (C125).
-fn sees(session: &Session, row: &staff::Model, outlet_ids: &[Uuid]) -> bool {
-    session.has_all_outlets
+fn sees(person: &Person, row: &staff::Model, outlet_ids: &[Uuid]) -> bool {
+    person.has_all_outlets()
         || (!row.has_all_outlets
             && outlet_ids
                 .iter()
-                .any(|outlet_id| session.outlet_ids.contains(outlet_id)))
+                .any(|outlet_id| person.outlet_ids.contains(outlet_id)))
 }
 
 /// The profiles `sees` lets the caller see, as a condition of a query. It is always true for a
 /// caller who works in all outlets.
-pub(super) fn visible_to(session: &Session) -> Condition {
-    if session.has_all_outlets {
+pub(super) fn visible_to(person: &Person) -> Condition {
+    if person.has_all_outlets() {
         return Condition::all();
     }
     let shared = Query::select()
         .column(staff_outlet::Column::StaffId)
         .from(staff_outlet::Entity)
-        .and_where(staff_outlet::Column::OutletId.is_in(session.outlet_ids.iter().copied()))
+        .and_where(staff_outlet::Column::OutletId.is_in(person.outlet_ids.iter().copied()))
         .to_owned();
     Condition::all()
         .add(staff::Column::HasAllOutlets.eq(false))
@@ -55,11 +55,11 @@ pub(super) fn visible_to(session: &Session) -> Condition {
 
 /// The ids of the profiles `visible_to` lets the caller see, as a subquery, for a table with a key
 /// to a profile.
-pub(super) fn visible_ids(session: &Session) -> SelectStatement {
+pub(super) fn visible_ids(person: &Person) -> SelectStatement {
     Query::select()
         .column(staff::Column::Id)
         .from(staff::Entity)
-        .cond_where(visible_to(session))
+        .cond_where(visible_to(person))
         .to_owned()
 }
 
@@ -78,11 +78,11 @@ pub(super) fn works_in(outlet_id: Uuid) -> Condition {
 
 /// The outlets of a profile that the caller may be told about: all of them for a caller who works
 /// in all outlets, else the ones the caller works in too, so the list can be sent back unchanged.
-pub(super) fn shown(session: &Session, outlet_ids: &[Uuid]) -> Vec<Uuid> {
+pub(super) fn shown(person: &Person, outlet_ids: &[Uuid]) -> Vec<Uuid> {
     outlet_ids
         .iter()
         .copied()
-        .filter(|outlet_id| session.has_all_outlets || session.outlet_ids.contains(outlet_id))
+        .filter(|outlet_id| person.has_all_outlets() || person.outlet_ids.contains(outlet_id))
         .collect()
 }
 
@@ -126,7 +126,7 @@ pub(in crate::api) async fn outlet_ids_by_staff(
 /// the inserts that point at the profile alone.
 async fn find(
     tx: &TenantTx,
-    session: &Session,
+    person: &Person,
     id: Uuid,
     lock: bool,
 ) -> Result<(staff::Model, Vec<Uuid>), ApiError> {
@@ -140,7 +140,7 @@ async fn find(
         .map_err(database_error)?
         .ok_or(ApiError::StaffNotFound)?;
     let outlet_ids = outlet_ids_of(tx, id).await?;
-    if sees(session, &row, &outlet_ids) {
+    if sees(person, &row, &outlet_ids) {
         Ok((row, outlet_ids))
     } else {
         Err(ApiError::StaffNotFound)
@@ -150,15 +150,16 @@ async fn find(
 /// The profile `id` for a read.
 pub(super) async fn read(
     tx: &TenantTx,
-    session: &Session,
+    person: &Person,
     id: Uuid,
 ) -> Result<(staff::Model, Vec<Uuid>), ApiError> {
-    find(tx, session, id, false).await
+    find(tx, person, id, false).await
 }
 
-/// The profile `id` for a write, locked until the commit, with its role.
-pub(super) async fn load(tx: &TenantTx, session: &Session, id: Uuid) -> Result<Target, ApiError> {
-    let (row, outlet_ids) = find(tx, session, id, true).await?;
+/// The profile `id` for a write, locked until the commit, with its role. `begin_access_write` has
+/// locked it already, in the order that keeps two writes from waiting on each other.
+pub(super) async fn load(tx: &TenantTx, person: &Person, id: Uuid) -> Result<Target, ApiError> {
+    let (row, outlet_ids) = find(tx, person, id, true).await?;
     let role = role::Entity::find_by_id((tx.tenant_id(), row.role_id))
         .one(tx)
         .await
@@ -182,13 +183,13 @@ pub(super) async fn load(tx: &TenantTx, session: &Session, id: Uuid) -> Result<T
 /// (`KEY SHARE`) would not wait for.
 pub(super) async fn lock_outlets(
     tx: &TenantTx,
-    session: &Session,
+    person: &Person,
     outlet_ids: &[Uuid],
 ) -> Result<Vec<outlet::Model>, Response> {
-    if !session.has_all_outlets
+    if !person.has_all_outlets()
         && outlet_ids
             .iter()
-            .any(|outlet_id| !session.outlet_ids.contains(outlet_id))
+            .any(|outlet_id| !person.outlet_ids.contains(outlet_id))
     {
         return Err(ApiError::OutletOutOfScope.into());
     }
@@ -229,11 +230,11 @@ pub(super) fn refuse_archived_additions(
 
 /// The outlets a profile works in after a request: the part outside the caller's scope stays, and
 /// the requested outlets, which are all inside it, replace the part inside it.
-pub(super) fn merged(session: &Session, current: &[Uuid], requested: &[Uuid]) -> Vec<Uuid> {
+pub(super) fn merged(person: &Person, current: &[Uuid], requested: &[Uuid]) -> Vec<Uuid> {
     let mut outlet_ids: Vec<Uuid> = current
         .iter()
         .copied()
-        .filter(|outlet_id| !session.has_all_outlets && !session.outlet_ids.contains(outlet_id))
+        .filter(|outlet_id| !person.has_all_outlets() && !person.outlet_ids.contains(outlet_id))
         .chain(requested.iter().copied())
         .collect();
     outlet_ids.sort();

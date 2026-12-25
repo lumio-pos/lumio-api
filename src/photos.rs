@@ -1,6 +1,8 @@
+mod metadata;
 mod storage;
 mod thumbnails;
 
+pub(crate) use metadata::strip_metadata;
 pub use storage::{
     PhotoClientError, PhotoConfig, PhotoContainerUrl, PhotoSas, PhotoStorage, PhotoStorageError,
     PhotoUrls,

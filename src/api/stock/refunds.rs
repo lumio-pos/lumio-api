@@ -6,8 +6,7 @@
 // A line puts back its share of each sale row: the rows of the line are divided by the units sold,
 // as the amount is (`refunds/amounts.rs`), so every unit of a line adds up to the whole row. A
 // share is exact in thousandths, because a sale row is the units sold times what one unit takes.
-// Only the cost is rounded, per row, so the cost of a refund line is the sum of the rows the ledger
-// shows. Every sum runs in `i128`.
+// Every sum runs in `i128`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -19,12 +18,17 @@ use super::{
     ledger::{self, MOVEMENT_CHUNK, MOVEMENT_MAX},
 };
 use crate::{
-    api::{
-        error::{ApiError, database_error},
-        refunds::{StockAction, amounts::half_up},
-    },
+    api::refunds::{StockAction, amounts::half_up},
     db::TenantTx,
 };
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::api) enum PlanError {
+    #[error("a refund is beyond what the stock ledger holds")]
+    TooBig,
+    #[error(transparent)]
+    Database(#[from] DbErr),
+}
 
 /// A line of a refund as stock reads it.
 pub(in crate::api) struct RefundedLine {
@@ -46,6 +50,8 @@ struct Deduction {
     // What the sale took, in thousandths of the unit. Above zero.
     taken_milli: i128,
     unit_cost_e4: i64,
+    // 0 when the item had no average.
+    average_at_sale_e4: i64,
     recipe_version_id: Option<Uuid>,
 }
 
@@ -55,6 +61,7 @@ struct Part {
     item_id: Uuid,
     share_milli: i64,
     unit_cost_e4: i64,
+    average_at_sale_e4: i64,
     recipe_version_id: Option<Uuid>,
     action: StockAction,
 }
@@ -65,15 +72,12 @@ pub(in crate::api) struct Plan {
     rows: Vec<Value>,
     /// The item, its quantity on hand and its average cost, for the items that got stock back.
     levels: Vec<(Uuid, i64, i64)>,
-    /// The cost of each line that has rows, in ten-thousandths of a rupiah.
-    line_costs: HashMap<Uuid, i64>,
 }
 
 impl Plan {
-    /// The cost of the refunded quantity of the line, or none when the sale took no stock out for
-    /// it.
-    pub(in crate::api) fn line_cost(&self, line_id: Uuid) -> Option<i64> {
-        self.line_costs.get(&line_id).copied()
+    /// How many movements the refund writes.
+    pub(in crate::api) fn movement_count(&self) -> usize {
+        self.rows.len()
     }
 
     /// Writes the rows and the new levels, which are locked by `plan`.
@@ -82,31 +86,24 @@ impl Plan {
         tx: &TenantTx,
         stamp: &Stamp,
         clock: &Clock,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), DbErr> {
         if self.rows.is_empty() {
             return Ok(());
         }
         // The rows go in chunks, as the rows of the sale did.
         let mut written = 0;
         for chunk in self.rows.chunks(MOVEMENT_CHUNK) {
-            written += self
-                .write_chunk(tx, stamp, clock, chunk)
-                .await
-                .map_err(database_error)?;
+            written += self.write_chunk(tx, stamp, clock, chunk).await?;
         }
         // The levels change next, so a row that did not go in must not pass silently.
         if usize::try_from(written).ok() != Some(self.rows.len()) {
-            tracing::error!(
-                written,
-                planned = self.rows.len(),
-                refund_id = %stamp.refund_id,
-                "a refund wrote fewer stock rows than it planned"
-            );
-            return Err(ApiError::Internal);
+            return Err(DbErr::Custom(format!(
+                "the refund {} wrote {written} of {} planned movements",
+                stamp.refund_id,
+                self.rows.len()
+            )));
         }
-        ledger::write_levels(tx, stamp.outlet_id, &self.levels)
-            .await
-            .map_err(database_error)
+        ledger::write_levels(tx, stamp.outlet_id, &self.levels).await
     }
 
     async fn write_chunk(
@@ -168,7 +165,8 @@ async fn read_deductions(
     let rows = tx
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "select sale_line_id, item_id, quantity_delta_milli, unit_cost_e4, recipe_version_id
+            "select sale_line_id, item_id, quantity_delta_milli, unit_cost_e4,
+                    average_cost_after_e4, recipe_version_id
              from stock_movement
              where tenant_id = $1 and sale_id = $2 and sale_line_id = any($3::uuid[])
                and type = 'sale'",
@@ -183,6 +181,7 @@ async fn read_deductions(
                 item_id: row.try_get("", "item_id")?,
                 taken_milli: -i128::from(delta),
                 unit_cost_e4: row.try_get("", "unit_cost_e4")?,
+                average_at_sale_e4: row.try_get("", "average_cost_after_e4")?,
                 recipe_version_id: row.try_get("", "recipe_version_id")?,
             })
         })
@@ -199,7 +198,7 @@ fn share_of(taken_milli: i128, line: &RefundedLine) -> i128 {
 
 // The parts in the order of the receipt and then of the item, so the level that two lines share
 // runs through them the same way for every body order.
-fn parts_of(lines: &[RefundedLine], deductions: Vec<Deduction>) -> Result<Vec<Part>, ApiError> {
+fn parts_of(lines: &[RefundedLine], deductions: Vec<Deduction>) -> Result<Vec<Part>, PlanError> {
     let mut by_line: HashMap<Uuid, Vec<Deduction>> = HashMap::new();
     for deduction in deductions {
         by_line
@@ -225,6 +224,7 @@ fn parts_of(lines: &[RefundedLine], deductions: Vec<Deduction>) -> Result<Vec<Pa
                 item_id: row.item_id,
                 share_milli,
                 unit_cost_e4: row.unit_cost_e4,
+                average_at_sale_e4: row.average_at_sale_e4,
                 recipe_version_id: row.recipe_version_id,
                 action: line.action,
             });
@@ -233,12 +233,12 @@ fn parts_of(lines: &[RefundedLine], deductions: Vec<Deduction>) -> Result<Vec<Pa
     Ok(parts)
 }
 
-fn too_big(what: &str, value: i128) -> ApiError {
+fn too_big(what: &str, value: i128) -> PlanError {
     tracing::error!(
         value,
         "{what} of a refund does not fit what the ledger holds"
     );
-    ApiError::Internal
+    PlanError::TooBig
 }
 
 /// Works out what the refund of `lines` does to stock and locks the levels it needs, once, in the
@@ -248,30 +248,28 @@ pub(in crate::api) async fn plan(
     outlet_id: Uuid,
     sale_id: Uuid,
     lines: &[RefundedLine],
-) -> Result<Plan, ApiError> {
-    let deductions = read_deductions(tx, sale_id, lines.iter().map(|line| line.id).collect())
-        .await
-        .map_err(database_error)?;
+) -> Result<Plan, PlanError> {
+    let deductions =
+        read_deductions(tx, sale_id, lines.iter().map(|line| line.id).collect()).await?;
     let parts = parts_of(lines, deductions)?;
     if parts.is_empty() {
         return Ok(Plan::default());
     }
     let item_ids: Vec<Uuid> = parts.iter().map(|part| part.item_id).collect();
-    let levels = ledger::lock_levels(tx, outlet_id, &item_ids)
-        .await
-        .map_err(database_error)?;
+    let levels = ledger::lock_levels(tx, outlet_id, &item_ids).await?;
     // The quantity on hand and the average cost of each item as the rows leave them.
     let mut running: BTreeMap<Uuid, (i64, i64)> = levels
         .iter()
         .map(|(item_id, level)| (*item_id, (level.on_hand_milli, level.average_cost_e4)))
         .collect();
     let mut plan = Plan::default();
-    let mut costs: HashMap<Uuid, i128> = HashMap::new();
     let mut changed: BTreeSet<Uuid> = BTreeSet::new();
     for part in &parts {
         let (on_hand, average) = running.get_mut(&part.item_id).ok_or_else(|| {
-            tracing::error!(item_id = %part.item_id, "a locked level is missing");
-            ApiError::Internal
+            DbErr::Custom(format!(
+                "the level of item {} is missing after its lock",
+                part.item_id
+            ))
         })?;
         if part.share_milli > MOVEMENT_MAX {
             return Err(too_big("a quantity", part.share_milli.into()));
@@ -280,12 +278,21 @@ pub(in crate::api) async fn plan(
             StockAction::ReturnToStock => {
                 let after = ledger::on_hand_after(*on_hand, part.share_milli)
                     .ok_or_else(|| too_big("the quantity on hand", part.share_milli.into()))?;
-                let average_after = ledger::average_after_receipt(
-                    *on_hand,
-                    *average,
-                    part.share_milli,
-                    part.unit_cost_e4,
-                )?;
+                // Below zero `average_after_receipt` would replace the average with the cost of the old sale.
+                // A return never gives an item its first average, and a sale without an average had
+                // a typed or an unknown cost, which no goods were bought at.
+                let average_after = if *on_hand < 0 || *average == 0 || part.average_at_sale_e4 == 0
+                {
+                    *average
+                } else {
+                    ledger::average_after_receipt(
+                        *on_hand,
+                        *average,
+                        part.share_milli,
+                        part.unit_cost_e4,
+                    )
+                    .map_err(|_| PlanError::TooBig)?
+                };
                 changed.insert(part.item_id);
                 (
                     "refund_return",
@@ -298,8 +305,6 @@ pub(in crate::api) async fn plan(
             // The sale took the goods out already, so the level stays as it is.
             StockAction::Waste => ("waste", 0, Some(part.share_milli), *average, *on_hand),
         };
-        *costs.entry(part.line_id).or_default() +=
-            ledger::total_cost_e4(part.share_milli, part.unit_cost_e4);
         plan.rows.push(json!({
             "n": plan.rows.len(),
             "sale_line_id": part.line_id.to_string(),
@@ -315,10 +320,6 @@ pub(in crate::api) async fn plan(
         }));
         *on_hand = after;
         *average = average_after;
-    }
-    for (line_id, cost) in costs {
-        let cost = i64::try_from(cost).map_err(|_| too_big("the cost of a line", cost))?;
-        plan.line_costs.insert(line_id, cost);
     }
     plan.levels = running
         .into_iter()

@@ -1,8 +1,9 @@
 // The stock of an item in an outlet and the ledger of every change to it
 // (`docs/contract/stock.md`). A back-office user records goods received, adjustments and waste,
 // and counts the shelves, and reads the levels, the low and negative items, the ledger and the
-// counts. A paid sale writes the same ledger through `sales`, and a refund through `refunds`.
-// A cashier device sends no stock operation, and stock is not pulled to devices.
+// counts. A staff member on a till records the same and reads the low and negative items, and the
+// till itself reads the levels of its outlet. A paid sale writes the same ledger through `sales`,
+// and a refund through `refunds`. A push holds no stock operation, and stock is not pulled.
 
 pub(super) mod counts;
 mod ledger;
@@ -18,25 +19,24 @@ use axum::response::Response;
 use sea_orm::prelude::Uuid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use utoipa::{
-    ToSchema,
-    openapi::{ObjectBuilder, Ref, Schema, Type, schema::OneOfBuilder},
-};
+use utoipa::{ToSchema, openapi::Schema};
 
 use self::ledger::ItemInfo;
-pub(super) use self::ledger::{Clock, clock, lock_outlet};
+pub(super) use self::ledger::{Clock, clock, clock_at, lock_outlet};
 use super::{
-    decimal,
-    envelope::{array_result, object_result, success_body},
+    create, decimal,
+    envelope::{array_result, nullable_result, object_result, success_body},
     error::{ApiError, internal, invalid_field, response_examples},
+    fields::field_name,
     outlets::find_shared_in_scope,
     principal,
     quantity::{field as quantity_field, text as quantity_text},
     subscription::utc_text,
+    sync::instant::is_utc_instant,
 };
 use crate::{
     db::{TenantTx, entity::stock_movement},
-    identity::Session,
+    identity::Person,
     permission::Permission,
 };
 
@@ -49,10 +49,10 @@ const COST_PLACES: u32 = 4;
 /// Why stock moved.
 ///
 /// - `sale`: a paid sale took stock out. The change is negative.
-/// - `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`.
-/// - `goods_in`: goods were received. The change is positive, and the average cost is worked out again.
+/// - `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is when the quantity on hand is below 0, when the average is 0, and when the item had no average at the sale.
+/// - `goods_in`: goods were received. The change is positive, and the average cost is worked out again, but not for a line with no price.
 /// - `adjustment`: a manual correction. The change is positive or negative.
-/// - `waste`: stock was lost. The change is negative and there is always a reason.
+/// - `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.
 /// - `count`: the difference a stock count found. The change is positive or negative.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -167,13 +167,14 @@ impl StockReason {
 }
 
 /// Whether a caller may see cost fields. The one place that decides it, and the only way a cost
-/// reaches a response: every `*Cost*` field of a stock response is built by `show`.
+/// reaches a response: every `*Cost*` field of a stock response is built by `show`. Only
+/// `getProfitReport` does without it, because it refuses a caller without `costs.view`.
 #[derive(Clone, Copy)]
 pub(super) struct Costs(bool);
 
 impl Costs {
-    pub(super) fn of(session: &Session) -> Self {
-        Self(principal::require(session, Permission::CostsView).is_ok())
+    pub(super) fn of(person: &Person) -> Self {
+        Self(principal::require(person, Permission::CostsView).is_ok())
     }
 
     /// A caller that never holds `costs.view`, such as a cashier device (`docs/contract/conventions.md`,
@@ -182,37 +183,80 @@ impl Costs {
         Self(false)
     }
 
+    /// A cashier device that reads the stock levels of its own outlet. It shows the costs by the
+    /// role of the staff member, also while it is offline.
+    fn all() -> Self {
+        Self(true)
+    }
+
     /// A cost in ten-thousandths of a rupiah as the API writes it, or none without `costs.view`.
     pub(super) fn show(self, e4: i128) -> Option<String> {
         self.0.then(|| cost_text(e4))
     }
+
+    /// A value that gives a cost or a profit away, or none without `costs.view`.
+    pub(super) fn show_amount<T>(self, value: T) -> Option<T> {
+        self.0.then_some(value)
+    }
 }
 
-/// The outlet of a stock write: one the user works in that is not archived. The row is locked
+/// The outlet of a stock write: one the person works in that is not archived. The row is locked
 /// `FOR SHARE` until the commit, so a write cannot land in an outlet that is archived at the same
 /// moment, because the archive needs a stronger lock. Stock writes in one outlet still run
 /// together, because shared locks do not conflict. The outlet is locked before any level, which
 /// keeps the order of locks the same for every writer.
-async fn open_outlet(tx: &TenantTx, session: &Session, outlet_id: Uuid) -> Result<(), ApiError> {
-    let outlet = find_shared_in_scope(tx, session, outlet_id).await?;
+async fn open_outlet(tx: &TenantTx, person: &Person, outlet_id: Uuid) -> Result<(), ApiError> {
+    let outlet = find_shared_in_scope(tx, person, outlet_id).await?;
     if outlet.archived_at.is_some() {
         return Err(ApiError::OutletArchived);
     }
     Ok(())
 }
 
-// The last part of a path in a message, so `lines.0.quantity` says `quantity`.
-fn field_name(path: &str) -> &str {
-    path.rsplit('.').next().unwrap_or(path)
+/// Refuses an `occurredAt` from the back office, which records stock while it is online, and one
+/// that is not an instant in UTC. Null counts as not sent.
+fn check_occurred_at(person: &Person, occurred_at: Option<&str>) -> Result<(), Response> {
+    let Some(at) = occurred_at else {
+        return Ok(());
+    };
+    if person.device_id.is_none() {
+        return Err(invalid_field(
+            "occurredAt",
+            "`occurredAt` is only for a cashier device.".to_owned(),
+        ));
+    }
+    if !is_utc_instant(at) {
+        return Err(not_an_instant());
+    }
+    Ok(())
+}
+
+// Also the answer to a date that does not exist, which only the database sees.
+fn not_an_instant() -> Response {
+    invalid_field(
+        "occurredAt",
+        "`occurredAt` must be an RFC 3339 instant in UTC, such as `2026-12-21T09:30:00.000Z`."
+            .to_owned(),
+    )
+}
+
+/// The hash of the create of a stock record. The time is part of it only when it was sent, so a
+/// repeat of a request from before the field existed still matches. It is the text as sent, because
+/// a till sends a record again unchanged.
+fn record_hash(mut values: Value, occurred_at: Option<&str>) -> Vec<u8> {
+    if let Some(at) = occurred_at {
+        values["occurredAt"] = json!(at);
+    }
+    create::hash(&values)
 }
 
 /// A cost in ten-thousandths of a rupiah as the API writes it.
-fn cost_text(e4: i128) -> String {
+pub(super) fn cost_text(e4: i128) -> String {
     decimal::text(e4, COST_PLACES)
 }
 
 /// The ten-thousandths of a cost text at `path` in a body, or `E-100005` on that path.
-fn cost_field(raw: &str, path: impl Into<Cow<'static, str>>) -> Result<i64, Response> {
+pub(super) fn cost_field(raw: &str, path: impl Into<Cow<'static, str>>) -> Result<i64, Response> {
     let path = path.into();
     decimal::parse(raw, decimal::COST).ok_or_else(|| {
         let message = format!(
@@ -251,6 +295,9 @@ pub(super) struct StockMovement {
     /// The name of the item now, not when the stock moved.
     #[schema(min_length = 1, max_length = 120, examples("Sugar"))]
     item_name: String,
+    /// The unit of the item now, such as `pcs`, `g` or `ml`.
+    #[schema(min_length = 1, examples("g"))]
+    unit: String,
     #[serde(rename = "type")]
     #[schema(inline)]
     kind: StockMovementType,
@@ -264,14 +311,14 @@ pub(super) struct StockMovement {
         examples("1.5")
     )]
     wasted_quantity: Option<String>,
-    /// Cost per unit in rupiah, up to 4 decimals. For goods in it is the price paid, for the other rows the average cost when the row was written. Null without `costs.view`.
+    /// Cost per unit in rupiah, up to 4 decimals. For goods in with a price it is that price. For a `refund_return` row and the waste row of a refund it is the `unitCostAmount` of the `sale` row that took the goods out. For the other rows it is the average cost when the row was written, or the typed cost of the item while the average is 0, and `0` when neither is known. Null without `costs.view`.
     #[schema(
         required = true,
         pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$",
         examples("1100")
     )]
     unit_cost_amount: Option<String>,
-    /// `quantityDelta` times `unitCostAmount` in rupiah, signed and rounded to 4 decimals, so a loss is negative. Null without `costs.view`.
+    /// `quantityDelta` times `unitCostAmount` in rupiah, signed and rounded to 4 decimals, so a loss is negative. On the waste row of a refund it is `wastedQuantity` times `unitCostAmount`, negative. Null without `costs.view`.
     #[schema(
         required = true,
         pattern = "^-?[0-9]+(\\.[0-9]{1,4})?$",
@@ -306,7 +353,7 @@ pub(super) struct StockMovement {
         examples("INV-2026-0412")
     )]
     reference: Option<String>,
-    /// The goods receipt that wrote the row. Null on a row that no receipt wrote.
+    /// The goods receipt or stock count that wrote the row. Null on every other row.
     #[schema(
         required = true,
         format = "uuid",
@@ -314,7 +361,7 @@ pub(super) struct StockMovement {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01")
     )]
     document_id: Option<String>,
-    /// The sale that wrote the row. Null on a row that no sale wrote.
+    /// The sale of a `sale` row, or the refunded sale on the rows of a refund. Null on every other row.
     #[schema(
         required = true,
         format = "uuid",
@@ -322,7 +369,7 @@ pub(super) struct StockMovement {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b02")
     )]
     sale_id: Option<String>,
-    /// The sale line that wrote the row. Null on a row that no sale line wrote.
+    /// The sale line of a `sale` row, or the refunded line on the rows of a refund. Null on every other row.
     #[schema(
         required = true,
         format = "uuid",
@@ -330,6 +377,9 @@ pub(super) struct StockMovement {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b03")
     )]
     sale_line_id: Option<String>,
+    /// The name of the product on the sale line, as it was sold. A row of an ingredient or of an option holds the name of the line too. Set on every row that has a `saleLineId`, and null on every other row.
+    #[schema(required = true, examples("Iced coffee"))]
+    sold_item_name: Option<String>,
     /// The recipe version the sale line used. Null when the row has none.
     #[schema(
         required = true,
@@ -354,26 +404,23 @@ pub(super) struct StockMovement {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b04")
     )]
     refund_id: Option<String>,
-    /// When the change happened: the server clock for an entry made in the back office.
+    /// When the change happened: the time that a cashier device sent with a sale, a refund or a stock record, or the server clock for a change made in the back office.
     #[schema(format = DateTime, examples("2026-12-21T09:00:00.000Z"))]
     occurred_at: String,
     /// The business day of the outlet that holds `occurredAt`, by the cut-off and the time zone the outlet had then.
     #[schema(format = Date, examples("2026-12-21"))]
     business_date: String,
-    /// When the transaction that wrote the row began. A write that waited for a lock shows a time before `occurredAt`.
+    /// When the transaction that wrote the row began. A write that waited for a lock shows a time before `occurredAt`, and a record that waited on a cashier device one after it.
     #[schema(format = DateTime, examples("2026-12-21T09:00:00.000Z"))]
     created_at: String,
 }
 
 fn reason_schema() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name("StockReason"))
-        .description(Some(
-            "Why the entry was made. Set on a waste row and an adjustment row, and null on every other row.",
-        ))
-        .examples([json!("expired")])
-        .into()
+    nullable_result(
+        "StockReason",
+        "Why the entry was made. Set on a waste row and an adjustment row, and null on every other row.",
+        json!("expired"),
+    )
 }
 
 fn movement_example() -> Value {
@@ -382,6 +429,7 @@ fn movement_example() -> Value {
         "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
         "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
         "itemName": "Sugar",
+        "unit": "g",
         "type": "goods_in",
         "quantityDelta": "10",
         "wastedQuantity": null,
@@ -395,6 +443,7 @@ fn movement_example() -> Value {
         "documentId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01",
         "saleId": null,
         "saleLineId": null,
+        "soldItemName": null,
         "recipeVersionId": null,
         "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
         "refundId": null,
@@ -426,10 +475,15 @@ success_body!(
     )
 );
 
-/// The movement of a ledger row. `items` holds the item of the row, whose name the response shows.
+/// The names on the sale lines that a page of movements names, by sale and line.
+type SoldNames = HashMap<(Uuid, Uuid), String>;
+
+/// The movement of a ledger row. `items` holds the item of the row, whose name and unit the
+/// response shows, and `sold` the name on its sale line.
 fn movement_of(
     row: &stock_movement::Model,
     items: &HashMap<Uuid, ItemInfo>,
+    sold: &SoldNames,
     costs: Costs,
 ) -> Result<StockMovement, ApiError> {
     let kind = StockMovementType::from_name(&row.kind)
@@ -452,6 +506,7 @@ fn movement_of(
         outlet_id: row.outlet_id.to_string(),
         item_id: row.item_id.to_string(),
         item_name: item.name.clone(),
+        unit: item.unit.clone(),
         kind,
         quantity_delta: quantity_text(row.quantity_delta_milli),
         wasted_quantity: row.wasted_quantity_milli.map(quantity_text),
@@ -465,6 +520,10 @@ fn movement_of(
         document_id: row.document_id.map(|id| id.to_string()),
         sale_id: row.sale_id.map(|id| id.to_string()),
         sale_line_id: row.sale_line_id.map(|id| id.to_string()),
+        sold_item_name: row
+            .sale_id
+            .zip(row.sale_line_id)
+            .and_then(|key| sold.get(&key).cloned()),
         recipe_version_id: row.recipe_version_id.map(|id| id.to_string()),
         staff_id: row.staff_id.map(|id| id.to_string()),
         refund_id: row.refund_id.map(|id| id.to_string()),
@@ -476,7 +535,7 @@ fn movement_of(
 
 response_examples!(
     StockWriteRefused,
-    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+    "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
     [
         (
             "crossSite",
@@ -485,12 +544,12 @@ response_examples!(
         ),
         (
             "permission",
-            "The user lacks the permission.",
+            "The user or the staff member lacks the permission.",
             ApiError::PermissionDenied
         ),
         (
             "outOfScope",
-            "The outlet is outside the user's outlets.",
+            "The outlet is outside the caller's outlets.",
             ApiError::OutletOutOfScope
         ),
         (
@@ -498,12 +557,13 @@ response_examples!(
             "The tenant is read-only.",
             ApiError::TenantReadOnly
         ),
-    ]
+    ],
+    staff_on_till
 );
 
 response_examples!(
     StockMissing,
-    "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`). The `field` of an item names it.",
+    "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist or belongs to another tenant (`E-220001`). The `field` of an item names it.",
     [
         (
             "outletMissing",
@@ -513,6 +573,23 @@ response_examples!(
         (
             "itemMissing",
             "The item does not exist.",
+            ApiError::StockItemNotFound
+        ),
+    ]
+);
+
+response_examples!(
+    StockLevelMissing,
+    "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`).",
+    [
+        (
+            "outletMissing",
+            "The outlet does not exist.",
+            ApiError::OutletNotFound
+        ),
+        (
+            "itemMissing",
+            "The item does not exist or has no level.",
             ApiError::StockItemNotFound
         ),
     ]

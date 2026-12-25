@@ -1,6 +1,6 @@
 # Selling settings contract draft
 
-Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written.
+Release 1, built. Paths follow `conventions.md`, "Path prefix".
 
 ## Scope
 
@@ -12,13 +12,13 @@ Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path pre
 - The bill calculation order, as far as settings need it. Proposal (C97).
 - Discounts: no ceiling, a manager creates them, a cashier picks from them, a manual discount is a role permission. Basis: owner decision 17 December 2026. The record fields are a proposal (O1.SEL). The employee discount is a proposal (O6): `requiresBeneficiary` on the discount.
 - Receipt settings per outlet (header, footer, paper width), the order ticket switch per outlet, and printer records per device. No printing on the server. Basis: owner decision 11 December 2026 for the ticket and its switch. The settings shape is assessment (`client-needs.md`, "Receipt and printer settings"), so a proposal (O1.SEL).
-- Promotions in release 1 are the discounts that a manager creates and a cashier picks. Basis: owner decision of 18 December 2026 (C8), on top of the decision of 17 December 2026. Automatic promotions, such as time windows or buy-two-get-one rules, wait for a later phase.
-- PBJT is set per item. Each item has the flag `isTaxed`, on by default, and the bill applies PBJT only to lines whose item is taxed. Basis: owner decision of 18 December 2026 (C107). The flag lives in the catalogue area.
-- Settings are edited online in the web back office. Devices read them through sync. The device computes the bill and the server stores it as sent. `sync.md` flags a sale whose totals differ from the server's own sum.
+- Promotions in release 1 are the discounts that a manager creates and a cashier picks. Basis: owner decision of 18 December 2026 (C8), on top of the decision of 17 December 2026. A discount can have a first and a last day (owner decision, 24 December 2026, LUM-235), and the till gives a buy 2 get 1 offer by itself (LUM-236). Other automatic promotions, such as hours of the day, wait for a later phase.
+- PBJT is set per item. Each item has the flag `isTaxed`, on by default and off for a service (`ItemSaleKind` in `catalogue.md`), and the bill applies PBJT only to lines whose item is taxed. Basis: owner decision of 18 December 2026 (C107). The flag lives in the catalogue area.
+- Settings are edited online, in the web back office or on a till for its staff member. The desktop cashier does so by role. Decided by the owner on 24 December 2026 (LUM-288). Devices sell with the settings of their sync pull. The device computes the bill and the server stores it as sent. `sync.md` flags a sale whose totals differ from the server's own sum.
 
 ## Resources
 
-Types, formats, money, percent strings and enum naming follow `conventions.md`, "Money, quantities, dates and names". The outlets area creates `OutletBillSettings`, `ReceiptSettings` and the tender list (cash only) with each new outlet. Sign-up creates the `cash` tender, named `Cash`, and the `BillSettings` of the tenant, in the same transaction as the tenant. `createOutlet` creates the `OutletBillSettings` of the new outlet, with no override, and its tender list, the `cash` tender only. The tenant can rename `Cash` but not turn it off. Settled by the session on 20 December 2026 (LUM-50). `DevicePrinter` hangs off a device of the devices area.
+Types, formats, money, percent strings and enum naming follow `conventions.md`, "Money, quantities, dates and names". The outlets area creates `OutletBillSettings`, `ReceiptSettings` and the tender list (cash only) with each new outlet. Sign-up creates the `cash` tender, named `Tunai`, and the `BillSettings` of the tenant, in the same transaction as the tenant. `createOutlet` creates the `OutletBillSettings` of the new outlet, with no override, and its tender list, the `cash` tender only. The tenant can rename `Tunai` but not turn it off. Settled by the session on 20 December 2026 (LUM-50). The name was `Cash` until 24 December 2026, and a tenant made before keeps it (LUM-246). `DevicePrinter` hangs off a device of the devices area.
 
 ### Tender
 
@@ -41,6 +41,8 @@ Enum `TenderKind`:
 - `edc_qris`: QRIS paid on an EDC terminal that the cashier confirms.
 - `static_qris`: the merchant's printed static QRIS code that the cashier confirms.
 - `bank_transfer`: bank transfer that the cashier confirms.
+
+There is no kind for an exchange (owner decision of 23 December 2026, LUM-129).
 
 The reference number is not a tender field. It belongs to the payment on the sale (`sync.md`, `SaleTender`) and is always optional.
 
@@ -74,17 +76,17 @@ Overrides of `BillSettings` for one outlet. A null field means "use the tenant v
 
 The two price modes come from the owner decision of 18 December 2026 (C4). The steps and formulas are proposals (C97). The device computes the bill and the server stores it as sent.
 
-1. Line amount: item price as the tenant entered it, plus modifiers, times quantity (items area).
-2. Discounts: line discounts, then order discounts (discounts have no ceiling, so a bill can reach 0). An order discount is spread before tax across all lines, so lines of items that are not taxed take their share too. The split rule is in `sync.md`, "SaleLine".
+1. Line amount: item price as the tenant entered it, or the price typed for an `open_price` item, plus modifiers, 0 when that is below 0, times quantity (items area).
+2. Discounts: line discounts, then order discounts, one after another, each on what the earlier ones left (discounts have no ceiling, so a bill can reach 0). An order discount is spread before tax across all lines, so lines of items that are not taxed take their share too. The money that only passes through (`isPassThrough`) is neither in the amount the order discount is worked out on nor in the split. The split rule is in `sync.md`, "SaleLine". A line carries at most 5 discounts, its shares of order discounts included, so the till lets a cashier pick no more.
 3. PBJT, by `isTaxInclusive`, on the lines whose item has `isTaxed` true. A line of an item with `isTaxed` false carries no tax and adds nothing to the base. The amount after discounts below means the sum over the taxed lines only:
    - `false`, PBJT on top: the base is the amount after discounts. PBJT is the base times `pbjtRate`. It is added, so the bill total is the untaxed lines plus the base plus PBJT.
    - `true`, PBJT inside the price: the amount after discounts already contains PBJT. PBJT is that amount times `pbjtRate` divided by 100 plus `pbjtRate`, and the base is the amount less PBJT. Nothing is added, so PBJT does not change the bill total.
 
-Each percent amount is rounded half up to whole rupiah per bill, not per line (Proposal, `conventions.md`, "Money, quantities, dates and names"). How an order discount and the tax are split across lines is defined in `sync.md`. The device reads `isTaxed` from the item it last pulled, and the sale line keeps the answer (`taxRatePercent` null, `sync.md`). Discount and PBJT are each stored as their own amount on the sale. The sale carries the mode that applied (`isTaxInclusive` on the sale, `sync.md`), also when it has no tax line, so a later change of the switch never changes a sale that exists.
+A line discount is rounded half up to whole rupiah on its line, and an order discount and PBJT are rounded once for the bill (Proposal, `conventions.md`, "Money, quantities, dates and names"). How an order discount and the tax are split across lines is defined in `sync.md`. The device reads `isTaxed` from the item it last pulled, and the sale line keeps the answer (`taxRatePercent` null, `sync.md`). Discount and PBJT are each stored as their own amount on the sale. The sale carries the mode that applied (`isTaxInclusive` on the sale, `sync.md`), also when it has no tax line, so a later change of the switch never changes a sale that exists.
 
 ### Discount
 
-A discount a manager creates and a cashier picks. Basis: owner decision 17 December 2026 for who creates and picks, no ceiling and the manual permission. Fields are a proposal (O1.SEL).
+A discount a manager creates. A cashier picks it, except a `buy_get` one, which the till gives by itself. Basis: owner decision 17 December 2026 for who creates and picks, no ceiling and the manual permission. Fields are a proposal (O1.SEL).
 
 | Field | Type and format | Required / nullable | Constraints | Meaning |
 |---|---|---|---|---|
@@ -96,17 +98,23 @@ A discount a manager creates and a cashier picks. Basis: owner decision 17 Decem
 | `scope` | string, enum `DiscountScope` | required | | Where the discount applies. |
 | `requiresBeneficiary` | boolean | required | | True when the cashier must pick a staff member as beneficiary when applying it, as for an employee discount. The sale line discount then carries `beneficiaryStaffId`. Proposal (O6). |
 | `isActive` | boolean | required | | An inactive discount is hidden from new sales and kept for old ones. |
+| `startsOn` | string, date | nullable | | First day the discount can be picked. Null has no first day. |
+| `endsOn` | string, date | nullable | not before `startsOn` | Last day the discount can be picked, included. Null has no last day. |
+| `buyQuantity` | integer, int32 | nullable | 1 to 99. Set only when `kind` is `buy_get`. | Units to pay for in each group, 2 in buy 2 get 1. |
+| `getQuantity` | integer, int32 | nullable | 1 to 99. Set only when `kind` is `buy_get`. | Free units in each group, 1 in buy 2 get 1. |
+| `itemIds` | array of uuid | nullable | 1 to 200, each once. Set only when `kind` is `buy_get`. | The items the offer is for, in the order of their ids. |
 | `createdAt` | string, date-time | required | read-only | |
 | `updatedAt` | string, date-time | required | read-only | |
 
 Enum `DiscountKind`:
 
-- `percent`: a percent of the base. `percent` is set, `amount` is null.
-- `amount`: a fixed rupiah amount. `amount` is set, `percent` is null.
+- `percent`: a percent of the base.
+- `amount`: a fixed amount of rupiah.
+- `buy_get`: free units of an item, such as buy 2 get 1. Its `scope` is `line` and its `requiresBeneficiary` is false. A discount on a sale never has this kind (`sync.md`, "SaleLineDiscount").
 
 Enum `DiscountOrigin` (stored on the sale line discount, `sync.md`):
 
-- `preset`: a discount a manager created and the cashier picked.
+- `preset`: a discount a manager created, which the cashier picked or the till gave by itself.
 - `manual`: a discount typed by staff whose role has the manual discount permission.
 
 Enum `DiscountScope` (Proposal, C11):
@@ -116,7 +124,37 @@ Enum `DiscountScope` (Proposal, C11):
 
 Settled by the session on 20 December 2026 (LUM-51): the server keeps `percent` in hundredths of a percent and writes it back with no trailing zero, so `10.50` is read back as `10.5` and `100` as `100`. The pattern of `percent` is the pattern of a bill rate plus the one value `100`, so `100.0` and `100.00` do not match it. A discount whose `isActive` is false stays in the list of `listDiscounts`, and its name stays taken. A discount is never deleted, because a sale line names it.
 
-A discount applies in every outlet. It has no outlet list (Proposal, C11). The employee discount is a discount with `requiresBeneficiary` (Proposal, O6): which staff, how much and how often are the manager's choice when creating it.
+The period of a discount (owner decision, 24 December 2026, LUM-235). The rules below are settled by the session:
+
+- `startsOn` and `endsOn` are business dates of the outlet that sells, with its time zone and cut-off. An offer starts at the start of that business day in each outlet, not at one instant for all.
+- The till offers a discount only while `isActive` is true and the business date of the sale is not before `startsOn` and not after `endsOn`. It checks this itself, also offline.
+- The server refuses and flags no sale for its day: the clock of a till can be wrong, and the sale is paid.
+- A period that starts or ends writes nothing and stamps nothing. The tills hold a discount before it starts and after it ends, until it is turned off.
+- There are no hours of the day and no days of the week.
+
+Buy some, get some free (owner decision, 24 December 2026, LUM-236). The rules below are settled by the session. The till works the offer out, also offline:
+
+1. An offer counts while it is on and the business date of the sale is in its period. The cashier does not pick it, so the till leaves it out of the list of discounts.
+2. Units are counted for each item apart: the `quantity` of every line of the sale with that `itemId`. Two items of one offer never fill a group together. A line that is not sold as goods is left out.
+3. The free units of an item are `getQuantity` for each whole group of `buyQuantity` plus `getQuantity` units. A group that is not full gives nothing.
+4. The free units are the ones with the lowest unit price, which is the price plus the modifiers, 0 when that is below 0. On the same price the line with the lowest `position` goes first.
+5. Each line with free units gets one line discount, before any that the cashier picks: `kind` `amount`, `scope` `line`, `origin` `preset`, the id and the name of the offer, an `applicationId` of its own, and an `amount` of its free units times its unit price. An amount of 0 is not sent. It counts for the 5 discounts of a line. When a line would get a sixth, the till takes off the discount that the cashier picked last for that line or the order, and says so, because the server does not take a sale with more than 5.
+6. When an item is in more than one offer, only the one that takes off the most counts for it. When they take off the same, it is the one with the lowest id.
+
+Buy 2 get 1 on a coffee of 20000, without PBJT:
+
+| Lines | Free units | Discount |
+|---|---|---|
+| 2 coffees | 0 | none |
+| 3 coffees | 1 | 20000, so the customer pays 40000 |
+| 5 coffees | 1 | 20000, so the customer pays 80000 |
+| 6 coffees | 2 | 40000, so the customer pays 80000 |
+| 2 coffees with an extra shot of 2000, and 1 coffee | 1 | 20000 on the second line, so the customer pays 44000 |
+| 3 coffees, and an order discount of 10 percent | 1 | 20000, then 4000 of the 40000 that is left, so the customer pays 36000 |
+
+The server does not work an offer out again. It stores the sale as sent and checks the sums, as for every discount. The free units leave the stock and count as a discount in the reports. A refund gives back what the line cost after the discount.
+
+A discount applies in every outlet. It has no outlet list (Proposal, C11). The employee discount is a discount with `requiresBeneficiary` (Proposal, O6). The manager sets the value, the cashier picks the staff member, and nothing limits who or how often.
 
 A manual discount (an amount or percent the cashier types) is not a `Discount` record. It is a permission in the role (owner decision, 17 December 2026). The name `sales.manual-discount` is a proposal, and the roles PRD LUM-A-32 settles the list. It is recorded on the sale line by `sync.md`.
 
@@ -130,7 +168,7 @@ Receipt and order ticket settings of one outlet. One per outlet, created with th
 | `headerText` | string | nullable | max 300 chars, line breaks allowed | Text printed above the receipt body. Null prints nothing. |
 | `footerText` | string | nullable | max 300 chars, line breaks allowed | Text printed below the receipt body. Null prints nothing. |
 | `paperWidth` | string, enum `PaperWidth` | required | | Width of the paper the counter printer uses. |
-| `orderTicketEnabled` | boolean | required | | Whether the order ticket prints as a second slip after the receipt. Initial value `true`. Decided: owner, 11 December 2026 (an outlet can switch it off). The initial value is assessment. |
+| `orderTicketEnabled` | boolean | required | | Whether the order ticket prints as a second slip after the receipt. Initial value `true`. Decided: owner, 11 December 2026 (an outlet can switch it off). The initial value is assessment. The lines of a service are not on the ticket, and a sale of services alone prints none. Settled by the session on 23 December 2026 (LUM-139). |
 | `updatedAt` | string, date-time | required | read-only | |
 
 Enum `PaperWidth` (values are a proposal, O1.SEL):
@@ -173,7 +211,7 @@ Settled by the session on 20 December 2026 (LUM-52): a user with the permission 
 Rules for every operation below, unless the operation says otherwise:
 
 - Paths, envelope and error body: `conventions.md`, "Path prefix" and "Envelope, errors and request id". Shared failures (`invalid_body`, `invalid_query`, `id_conflict`, `tenant_read_only`) and the 401 and 403 cases: "Shared failures". Lists: "Paging and sorting". Creates: "Creating a record" (the three creates here take a client-made `id`). Read-only tenant: "Read-only tenant". Outlet scope: "Outlet scope". An unknown outlet answers with the outlet-not-found code of the outlets area.
-- Caller: web back office with a session and, on unsafe methods, the CSRF header (`conventions.md`, "Credentials and permissions"). The printer operations also accept the device token of the device itself, and name it below.
+- Caller: web back office with a session and, on unsafe methods, the CSRF header (`conventions.md`, "Credentials and permissions"). The printer operations also accept the device token of the device itself, and name it below. The tender, discount and receipt settings operations, `getOutletBillSettings` and `updateOutletBillSettings` also serve a till for its staff member. `getBillSettings` and `updateBillSettings` stay in the back office. Settled by the session on 25 December 2026 (LUM-297).
 - Tags: `tenders`, `bill-settings`, `discounts`, `receipt-settings`, `printers`, as the operation groups below.
 - Permission names are proposals for the roles area to settle: `selling-settings.view` for reads, and `tenders.manage`, `bill-settings.manage`, `discounts.manage`, `receipt-settings.manage`, `printers.manage` for writes.
 - Error block for this area: `14`, "Selling settings".
@@ -185,7 +223,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `selling-settings.view`.
 - Request: query `page`, `pageSize`, `sort` (`sortOrder`, `name`, `createdAt`, default `sortOrder`), `isActive` (boolean filter), `kind` (`TenderKind` filter).
 - Response: 200, `result` is an array of `Tender`, offset paging.
-- Rules: returns inactive tenders unless `isActive=true`. Cashier devices do not call it. They get tenders from the outlet pull entity. The order is `sort` and then `id`, so tenders with one value never skip or repeat across pages. A `sort` or `kind` that is not in the lists above is `invalid_query`. Settled by the session on 20 December 2026 (LUM-50).
+- Rules: returns inactive tenders unless `isActive=true`. A till sells with the tenders of the outlet pull entity and not with this list. The order is `sort` and then `id`, so tenders with one value never skip or repeat across pages. A `sort` or `kind` that is not in the lists above is `invalid_query`. Settled by the session on 20 December 2026 (LUM-50).
 - Status: Proposal (O1.SEL, 20).
 
 ### createTender
@@ -205,7 +243,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `tenderId` (uuid). Body `TenderUpdate`: any of `name`, `isActive`, `sortOrder`. `kind` cannot change.
 - Response: 200, `result` is `Tender`.
 - Errors: 404 `E-140003` tender not found. 409 `E-140001` name taken. 409 `E-140004` the `cash` tender cannot be made inactive.
-- Rules: making a tender inactive removes it from the outlet tender list at once and from devices at their next sync (`DeviceOutletConfig`, `sync.md`). A sale a device made offline with it is still accepted at ingest. In the same transaction the tender leaves the selection of every outlet. Making it active again does not select it again. Proposal (C120). Settled by the session on 20 December 2026 (LUM-50): a field that is absent or null stays as it is, and a body that changes nothing writes no audit entry and stamps nothing. A user who does not work in all outlets is refused with `E-180002`. `E-140001` is on the field `name`, `E-140004` on `isActive` and `E-140003` on the body. The write locks the tender row first, so a list of an outlet that names the tender at the same moment either comes first, and the turn-off removes it from that outlet, or comes second and is refused with `E-140005`. The audit entry is `tender.update`, with the changed fields. A rename, and a turn-off, stamp the outlets that hold the tender and are not archived. The turn-off removes the tender from archived outlets too. Turning on, and a new `sortOrder`, stamp nothing.
+- Rules: a till does not turn a tender on or off: `isActive` in its body is `E-100005` on that field, because off takes the tender out of every outlet and on does not bring it back. `null` counts as left out. Making a tender inactive removes it from the outlet tender list at once and from devices at their next sync (`DeviceOutletConfig`, `sync.md`). A sale a device made offline with it is still accepted at ingest. In the same transaction the tender leaves the selection of every outlet. Making it active again does not select it again. Proposal (C120). Settled by the session on 20 December 2026 (LUM-50): a field that is absent or null stays as it is, and a body that changes nothing writes no audit entry and stamps nothing. A user who does not work in all outlets is refused with `E-180002`. `E-140001` is on the field `name`, `E-140004` on `isActive` and `E-140003` on the body. The write locks the tender row first, so a list of an outlet that names the tender at the same moment either comes first, and the turn-off removes it from that outlet, or comes second and is refused with `E-140005`. The audit entry is `tender.update`, with the changed fields. A rename, and a turn-off, stamp the outlets that hold the tender and are not archived. The turn-off removes the tender from archived outlets too. Turning on, and a new `sortOrder`, stamp nothing.
 - Status: Proposal (O1.SEL, C12).
 
 ### listOutletTenders
@@ -273,27 +311,30 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 - Permission: `selling-settings.view`.
 - Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`), `isActive` (boolean), `kind`, `scope`.
 - Response: 200, `result` is an array of `Discount`, offset paging.
-- Rules: cashier devices get discounts through sync, not through this route. Returns inactive discounts unless `isActive=true`. The order is `sort` and then `id`, so discounts with one value never skip or repeat across pages. A `sort`, `kind` or `scope` that is not in the lists above is `invalid_query`. A user who works in some outlets only can read it.
+- Rules: a till sells with the discounts of its sync pull and not with this list. Returns inactive discounts unless `isActive=true`. The order is `sort` and then `id`, so discounts with one value never skip or repeat across pages. A `sort`, `kind` or `scope` that is not in the lists above is `invalid_query`. A user who works in some outlets only can read it.
 - Status: Proposal (O1.SEL, C11).
 
 ### createDiscount
 
 - Method and path: `POST /discounts`
 - Permission: `discounts.manage` (a manager creates discounts, owner decision 17 December 2026).
-- Request: body `DiscountCreate`: `id` (uuid, client-made), `name`, `kind`, `percent` or `amount`, `scope`, `requiresBeneficiary`, `isActive`.
+- Request: body `DiscountCreate`: `id` (uuid, client-made), `name`, `kind`, the value of the kind (`percent`, `amount`, or `buyQuantity`, `getQuantity` and `itemIds`), `scope`, `requiresBeneficiary`, `isActive`, `startsOn`, `endsOn`.
 - Response: 201, `result` is `Discount`. 200 on a repeat of the same `id` and body.
-- Errors: 409 `E-140007` a discount with this name exists. 400 `E-140008` `kind` and the value fields do not match, or `percent` is 0.
+- Errors: 409 `E-140007` a discount with this name exists. 400 `E-140008` `kind` and the value fields do not match, or `percent` is 0. 400 `E-210007` an item of `itemIds` does not exist or is not sold as goods.
 - Rules:
   - There is no ceiling on the value beyond the validity rule on `percent`. No approval step exists (owner decision 17 December 2026).
-  - The checks run in this order: permission, body (`id`, then `name`, then `percent`, then `amount`, then `kind` against the values), scope, read-only.
+  - The checks run in this order: permission, body (`id`, then `name`, then `percent`, `amount`, `buyQuantity`, `getQuantity` and `itemIds`, then `kind` against the values, then `startsOn` and `endsOn`), scope, read-only, the items.
   - A user who does not work in all outlets is refused with `E-180002`, because a discount applies in every outlet.
   - A JSON value of the wrong type is `E-100005` on `_root`: a number in `percent`, or `12.5` or `"5000"` in `amount`. An `amount` beyond the 64-bit range is `E-100005` on `_root` too.
   - A text in `percent` that does not match the pattern of `Discount` is `E-100005` on `percent`. That covers a value above 100, `100.0` and `1.234`. An `amount` below 1 is `E-100005` on `amount`.
   - `percent` `0`, `0.0` and `0.00` match the pattern and are `E-140008` on `percent`.
   - `E-140008` names the field that is wrong. Kind `percent` with an `amount` is on `amount`, and without a `percent` on `percent`. Kind `amount` with a `percent` is on `percent`, and without an `amount` on `amount`. A null counts as absent.
+  - A `buyQuantity` or `getQuantity` outside 1 to 99 is `E-100005` on that field. So is an `itemIds` that is empty, holds more than 200 ids or holds one twice. For `buy_get`, a value that is missing is `E-140008` on that value, a `scope` of `order` on `scope`, and a `requiresBeneficiary` of true on `requiresBeneficiary`.
+  - An item that does not exist, is an ingredient, or has another `saleKind` than `goods` is `E-210007` on its place, such as `itemIds.1`. An archived item is accepted.
   - `requiresBeneficiary` defaults to false and `isActive` to true.
+  - A `startsOn` or `endsOn` that is not a date written `YYYY-MM-DD` is `E-100005` on that field. An `endsOn` before the `startsOn` is `E-100005` on `endsOn`. A date in the past is allowed.
   - `E-140007` is on `name`, compared ignoring letter case, a discount that is off included.
-  - A repeat is the same `id` with the same `kind`, `name`, `percent` (as a number, so `10` and `10.00` match), `amount`, `scope`, `requiresBeneficiary` and `isActive`, with the defaults filled in. It answers 200 with the stored discount, also after a later change, and writes and stamps nothing.
+  - A repeat is the same `id` with the same `kind`, `name`, `percent` (as a number, so `10` and `10.00` match), `amount`, `scope`, `requiresBeneficiary`, `isActive`, `startsOn`, `endsOn`, `buyQuantity`, `getQuantity` and `itemIds` in any order, with the defaults filled in. It answers 200 with the stored discount, also after a later change, and writes and stamps nothing.
   - A new discount writes the audit entry `discount.create`, with its values, and stamps `discount` for the pull when it is on (`sync.md`, "pullChanges"). One that is created off stamps nothing, because no device holds it.
 - Status: Decided for who creates and no ceiling. Proposal for the fields (O1.SEL, C11).
 
@@ -311,10 +352,10 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 
 - Method and path: `PATCH /discounts/{discountId}`
 - Permission: `discounts.manage`.
-- Request: path `discountId`. Body `DiscountUpdate`: any of `name`, `percent`, `amount`, `scope`, `requiresBeneficiary`, `isActive`. `kind` cannot change.
+- Request: path `discountId`. Body `DiscountUpdate`: any of `name`, `percent`, `amount`, `scope`, `requiresBeneficiary`, `isActive`, `startsOn`, `endsOn`, `buyQuantity`, `getQuantity`, `itemIds`. `kind` cannot change.
 - Response: 200, `result` is `Discount`.
-- Errors: 404 `E-140009`. 409 `E-140007` name taken. 400 `E-140008` value does not match the kind.
-- Rules: there is no delete. A manager sets `isActive` to false. Sale lines already made keep their snapshot. A change reaches devices at their next sync, and an offline sale that used the old values is still accepted. A field that is absent or null stays as it is, so a null never empties a value, and a `kind` in the body is ignored. The body is checked first (`name`, `percent`, `amount`, with the rules of `createDiscount`), then the scope of the user (`E-180002`, as in `createDiscount`), then read-only, then the row is locked and read. A `percent` for an `amount` discount is `E-140008` on `percent`, an `amount` for a `percent` discount is `E-140008` on `amount`, and `percent` `0` is `E-140008` on `percent`. An unknown discount, or one of another tenant, is `E-140009` after those checks. A name in use is `E-140007` on `name`, and a case-only change of its own name is a change. A body that changes nothing writes no audit entry and stamps nothing. The audit entry is `discount.update`, with the changed fields as `name`, `percent` (as text), `amount`, `scope`, `requiresBeneficiary` and `isActive`. The write stamps `discount` for the pull when the discount was on before or is on after: an `upsert` when it is on after, and a `delete` when it was turned off. A change to a discount that is off and stays off stamps nothing.
+- Errors: 404 `E-140009`. 409 `E-140007` name taken. 400 `E-140008` value does not match the kind. 400 `E-210007` as in `createDiscount`.
+- Rules: there is no delete. A manager sets `isActive` to false. Sale lines already made keep their snapshot. A change reaches devices at their next sync, and an offline sale that used the old values is still accepted. A field that is absent or null stays as it is, except that a null `startsOn` or `endsOn` removes that day. After the change `endsOn` must not be before `startsOn`, or it is `E-100005` on `endsOn`, also when the body names `startsOn` only. That check comes after the one of the value against the `kind`. A `kind` in the body is ignored. The body is checked first (`name`, the values, `startsOn`, `endsOn`, with the rules of `createDiscount`), then the scope of the user (`E-180002`, as in `createDiscount`), then read-only, then the row is locked and read. A value that the `kind` does not have is `E-140008` on that value, and so are a `scope` and a `requiresBeneficiary` that a `buy_get` discount cannot have. A new `itemIds` replaces the list. A `percent` of `0` is `E-140008` on `percent`. An unknown discount, or one of another tenant, is `E-140009` after those checks. A name in use is `E-140007` on `name`, and a case-only change of its own name is a change. A body that changes nothing writes no audit entry and stamps nothing. The audit entry is `discount.update`, with the changed fields as `name`, `percent` (as text), `amount`, `scope`, `requiresBeneficiary`, `isActive`, `startsOn`, `endsOn`, `buyQuantity`, `getQuantity` and `itemIds`. The write stamps `discount` for the pull when the discount was on before or is on after: an `upsert` when it is on after, and a `delete` when it was turned off. A change to a discount that is off and stays off stamps nothing.
 - Status: Proposal (O1.SEL, C11).
 
 ### getOutletReceiptSettings
@@ -387,7 +428,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 - `E-140005`: status 400, field `tenderIds`. An outlet tender list lacks `cash` or holds an inactive or unknown tender. The field is settled by the session on 20 December 2026 (LUM-50).
 - `E-140006`: status 400, field `pbjtRate`. `pbjtRate` is above 10. The field is settled by the session on 20 December 2026 (LUM-50).
 - `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case. The field is settled by the session on 20 December 2026 (LUM-51).
-- `E-140008`: status 400, field `percent` or `amount`. A discount `kind` does not match its value fields, or `percent` is 0. A `percent` above 100 is `E-100005`, because it cannot match the pattern. The field is settled by the session on 20 December 2026 (LUM-51).
+- `E-140008`: status 400, the field that is wrong. A discount `kind` does not match its fields, or `percent` is 0. A `percent` above 100 is `E-100005`, because it cannot match the pattern. The field is settled by the session on 20 December 2026 (LUM-51).
 - `E-140009`: status 404. Discount not found. A discount of another tenant is not found either. Settled by the session on 20 December 2026 (LUM-51).
 - `E-140010`: status 409. A device already holds the maximum of printer records. No field. Settled by the session on 20 December 2026 (LUM-52).
 - `E-140011`: status 404. Printer not found. A printer of another device or another tenant is not found either. No field. Settled by the session on 20 December 2026 (LUM-52).

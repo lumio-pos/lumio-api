@@ -12,11 +12,14 @@ use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time::timeout};
 
 use crate::common::{
-    self, APP_SIGN_IN, EMAIL, PASSWORD, SignedIn, assert_not_signed_in, bearer, denied,
+    self, APP_SIGN_IN, EMAIL, PASSWORD, SignedIn, assert_not_signed_in, bearer, capture_logs,
+    denied,
     device::Till,
-    fixture::{Fixture, ITEMS, created, id, item, ok},
+    fixture::{Fixture, ITEMS, PROFIT_FIELDS, created, id, item, ok},
     http_client, post_json, request, send, sign_up,
-    sync::{COFFEE, Ctx, bill, cash_and_qris, changed, statuses, till_shop},
+    sync::{
+        COFFEE, Ctx, bill, cash_and_qris, changed, paid_sale, service_lines, statuses, till_shop,
+    },
 };
 
 const SNAPSHOT: &str = "/owner-dashboard";
@@ -128,6 +131,10 @@ fn bills(count: i64, refunds: i64) -> Value {
         "salesExcludingTaxAmount": 40_000 * count,
         "refundAmount": 22_000 * refunds,
         "refundTaxAmount": 2_000 * refunds,
+        "passThroughAmount": 0,
+        "costAmount": "0",
+        "grossProfitAmount": "0",
+        "uncostedAmount": 40_000 * count - 20_000 * refunds,
     })
 }
 
@@ -395,6 +402,19 @@ async fn a_refund_made_today_is_sent_on_the_business_date_of_the_refund() {
 }
 
 #[tokio::test]
+async fn a_top_up_shows_its_fee_as_sales_and_the_money_apart() {
+    let mut s = Shop::start().await;
+    let lines = service_lines(1, COFFEE, 1, 100_000, 2_500);
+    let sale = paid_sale(&s.ctx, 1, lines, &s.cash, "cash");
+    assert_eq!(s.push(sale).await, ["applied"]);
+    let token = s.app_token(EMAIL).await;
+    let snapshot = s.snapshot(&token).await;
+    let totals = &ok(&snapshot)["allOutlets"];
+    assert_eq!(totals["totalAmount"], 2_500);
+    assert_eq!(totals["passThroughAmount"], 100_000);
+}
+
+#[tokio::test]
 async fn a_stream_closes_when_its_token_expires() {
     let mut s = Shop::start().await;
     let token = s.app_token(EMAIL).await;
@@ -415,24 +435,96 @@ async fn a_stream_closes_when_its_token_expires() {
     assert_eq!(served.open(&token).await.status(), 401);
 }
 
-#[tokio::test]
-async fn only_fifty_streams_are_open_at_once_and_a_closed_one_frees_its_place() {
-    let s = Shop::start().await;
-    let token = s.app_token(EMAIL).await;
-    let served = s.serve().await;
+// The answer of a stream that a limit turns away.
+async fn assert_full(response: reqwest::Response) {
+    assert_eq!(response.status(), 503);
+    assert_eq!(response.headers()["retry-after"], "30");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["errors"][0]["code"], "E-600004");
+}
+
+// A stream of `token` once the server has seen that another one ended and gave its place back.
+async fn opens_once_a_place_is_free(served: &Served, token: &str) -> reqwest::Response {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let response = served.open(token).await;
+        if response.status() == 200 {
+            return response;
+        }
+        assert_eq!(response.status(), 503);
+        assert!(Instant::now() < deadline, "the place was never freed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn open_streams(served: &Served, token: &str, count: usize) -> Vec<reqwest::Response> {
     let mut open = Vec::new();
-    for _ in 0..50 {
-        let response = served.open(&token).await;
+    for _ in 0..count {
+        let response = served.open(token).await;
         assert_eq!(response.status(), 200);
         open.push(response);
     }
+    open
+}
 
-    let full = served.open(&token).await;
-    assert_eq!(full.status(), 503);
-    assert_eq!(full.headers()["retry-after"], "30");
-    assert_eq!(full.headers()["cache-control"], "no-store");
-    let body: Value = full.json().await.unwrap();
-    assert_eq!(body["errors"][0]["code"], "E-600004");
+// The 10 streams one tenant may hold, over 2 sign-ins of `email`, and the last of those tokens.
+async fn fill_tenant(s: &Shop, served: &Served, email: &str) -> (Vec<reqwest::Response>, String) {
+    let mut open = Vec::new();
+    let mut last = String::new();
+    for _ in 0..2 {
+        last = s.app_token(email).await;
+        open.extend(open_streams(served, &last, 5).await);
+    }
+    (open, last)
+}
+
+#[tokio::test]
+async fn a_sign_in_holds_five_streams_and_a_tenant_ten() {
+    let mut s = Shop::start().await;
+    sign_up(&s.f.app, &mut s.f.inbox, OTHER_EMAIL).await;
+    let served = s.serve().await;
+    let first = s.app_token(EMAIL).await;
+    let mut open = open_streams(&served, &first, 5).await;
+    assert_full(served.open(&first).await).await;
+
+    // Another sign-in of the tenant still gets its places, up to 10 in all.
+    let last = s.app_token(EMAIL).await;
+    open.extend(open_streams(&served, &last, 5).await);
+    assert_full(served.open(&last).await).await;
+    let other = s.app_token(OTHER_EMAIL).await;
+    let _theirs = served.stream(&other).await;
+
+    drop(open.pop());
+    open.push(opens_once_a_place_is_free(&served, &last).await);
+    assert_full(served.open(&last).await).await;
+}
+
+#[tokio::test]
+async fn only_fifty_streams_are_open_at_once_and_a_closed_one_frees_its_place() {
+    let (logs, _guard) = capture_logs();
+    let mut s = Shop::start().await;
+    let others = [1, 2, 3, 4, 5].map(|n| format!("owner{n}@toko.example"));
+    for email in &others {
+        sign_up(&s.f.app, &mut s.f.inbox, email).await;
+    }
+    let served = s.serve().await;
+    let (mut open, _) = fill_tenant(&s, &served, EMAIL).await;
+    for email in &others[..4] {
+        open.extend(fill_tenant(&s, &served, email).await.0);
+    }
+    assert_eq!(open.len(), 50);
+
+    // A sign-in and a tenant that hold nothing are refused too.
+    let token = s.app_token(&others[4]).await;
+    assert_full(served.open(&token).await).await;
+    // A busy answer is logged, and not as the ERROR that raises an alert.
+    assert!(logs.text().contains("response failed"), "{}", logs.text());
+    assert!(
+        !logs.text().contains(r#""level":"ERROR""#),
+        "{}",
+        logs.text()
+    );
     // A caller with no token learns nothing of the places, and a cookie neither.
     let anonymous = served
         .client
@@ -451,17 +543,7 @@ async fn only_fifty_streams_are_open_at_once_and_a_closed_one_frees_its_place() 
     assert_eq!(cookie.status(), 401);
 
     drop(open.pop());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let again = served.open(&token).await;
-        if again.status() == 200 {
-            open.push(again);
-            break;
-        }
-        assert_eq!(again.status(), 503);
-        assert!(Instant::now() < deadline, "the place was never freed");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    open.push(opens_once_a_place_is_free(&served, &token).await);
 }
 
 #[tokio::test]
@@ -566,6 +648,33 @@ async fn only_the_owner_app_with_the_permission_reads_the_dashboard() {
 }
 
 #[tokio::test]
+async fn the_dashboard_and_its_stream_hide_profit_without_costs_view() {
+    let mut s = Shop::start().await;
+    s.f.type_cost(&s.owner, COFFEE, "8000").await;
+    s.sell(1).await;
+    s.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    s.f.take_from_managers("costs.view").await;
+    let served = s.serve().await;
+    for (email, shown) in [
+        (EMAIL, [json!("16000"), json!("24000"), json!(0)]),
+        (MANAGER_EMAIL, [Value::Null, Value::Null, Value::Null]),
+    ] {
+        let token = s.app_token(email).await;
+        let snapshot = ok(&s.snapshot(&token).await).clone();
+        let event = served.stream(&token).await.dashboard().await;
+        for dashboard in [snapshot, event] {
+            for totals in [
+                &dashboard["allOutlets"],
+                &outlet(&dashboard, "Kedai Pusat")["totals"],
+            ] {
+                assert_eq!(totals["totalAmount"], 44_000);
+                assert_eq!(PROFIT_FIELDS.map(|field| totals[field].clone()), shown);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn each_outlet_shows_its_own_business_date_and_an_archived_outlet_only_while_it_sells() {
     let mut s = Shop::start().await;
     let token = s.app_token(EMAIL).await;
@@ -639,7 +748,8 @@ async fn each_outlet_shows_its_own_business_date_and_an_archived_outlet_only_whi
         json!({
             "salesCount": 2, "itemsAmount": 10_000, "discountAmount": 1_000, "taxAmount": 900,
             "totalAmount": 9_900, "salesExcludingTaxAmount": 9_000, "refundAmount": 100,
-            "refundTaxAmount": 10,
+            "refundTaxAmount": 10, "passThroughAmount": 0, "costAmount": "0",
+            "grossProfitAmount": "0", "uncostedAmount": 8_910,
         })
     );
     assert_eq!(outlet(result, "Kedai Cabang")["totals"]["salesCount"], 3);
@@ -650,7 +760,8 @@ async fn each_outlet_shows_its_own_business_date_and_an_archived_outlet_only_whi
         json!({
             "salesCount": 6, "itemsAmount": 17_500, "discountAmount": 1_000, "taxAmount": 1_536,
             "totalAmount": 17_400, "salesExcludingTaxAmount": 15_864, "refundAmount": 100,
-            "refundTaxAmount": 10,
+            "refundTaxAmount": 10, "passThroughAmount": 0, "costAmount": "0",
+            "grossProfitAmount": "0", "uncostedAmount": 15_774,
         })
     );
     assert_eq!(snapshot.body["meta"], json!({}));

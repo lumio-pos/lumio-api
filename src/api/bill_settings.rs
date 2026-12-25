@@ -22,16 +22,16 @@ use super::{
     fields::path_uuid,
     json::ApiJson,
     outlets::{
-        OutletMissing, OutletReadRefused, OutletSettingWriteRefused, UpdateOutletConflict,
+        OutletMissing, StaffOutletReadRefused, StaffOutletWriteRefused, UpdateOutletConflict,
         find_in_scope,
     },
-    principal::Principal,
+    principal::{Principal, StaffPrincipal},
     read_only::ensure_writable,
     subscription::utc_text,
     sync::change::{SyncChangeAction, stamp_outlet, stamp_outlets},
 };
 use crate::{
-    audit::{Actor, Changes},
+    audit::Changes,
     db::{
         Database, TenantTx,
         entity::{bill_settings, outlet, outlet_bill_settings},
@@ -363,7 +363,7 @@ pub(super) async fn update_bill_settings(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "bill_settings.update",
                 "bill_settings",
                 tx.tenant_id(),
@@ -398,30 +398,34 @@ pub(super) async fn update_bill_settings(
     operation_id = "getOutletBillSettings",
     tag = super::BILL_SETTINGS_TAG,
     summary = "Get the bill settings of an outlet",
-    description = "Returns what the outlet changes in the bill settings of the tenant, with null where it uses the tenant value. It needs `selling-settings.view`, and the outlet must be one the user works in. An archived outlet is returned as well. An outlet that exists but is not among the outlets the user works in answers 403 `E-180002`, and an unknown outlet, or one of another tenant, answers 404 `E-180001`.",
-    params(("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
-    security(("session" = [])),
+    description = "Returns what the outlet changes in the bill settings of the tenant, with null where it uses the tenant value. It needs `selling-settings.view`, and the outlet must be one the user works in. An archived outlet is returned as well. An outlet that exists but is not among the outlets the user works in answers 403 `E-180002`, and an unknown outlet, or one of another tenant, answers 404 `E-180001`. A cashier device calls it for its staff member, in its own outlet only.",
+    params(
+        ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
+        StaffPrincipal,
+    ),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "The bill settings of the outlet.", body = OutletBillSettingsBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(OutletReadRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletReadRefused)),
         (status = NOT_FOUND, response = inline(OutletMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn get_outlet_bill_settings(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
 ) -> Result<Json<OutletBillSettingsBody>, Response> {
     principal.require(Permission::SellingSettingsView)?;
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
+    let person = principal.person_for_read();
+    let tx = TenantTx::begin(&database, person.tenant_id)
         .await
         .map_err(database_error)?;
-    find_in_scope(&tx, &principal.session, outlet_id, false).await?;
+    find_in_scope(&tx, person, outlet_id, false).await?;
     let row = outlet_row(&tx, outlet_id).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(OutletBillSettingsBody::new(
@@ -436,19 +440,22 @@ pub(super) async fn get_outlet_bill_settings(
     operation_id = "updateOutletBillSettings",
     tag = super::BILL_SETTINGS_TAG,
     summary = "Change the bill settings of an outlet",
-    description = "Sets or clears the PBJT rate of one outlet. It needs `bill-settings.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A `pbjtRate` above 10 is refused as `E-140006`. The switch `isTaxInclusive` has no override: it is the same for every outlet. The change reaches the tills of the outlet at their next pull, and a sale that exists keeps the rate it was billed with. A body that changes nothing records no audit entry. The write is recorded as `outlet_bill_settings.update`, with the changed field only.",
-    params(("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
+    description = "Sets or clears the PBJT rate of one outlet. It needs `bill-settings.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A `pbjtRate` above 10 is refused as `E-140006`. The switch `isTaxInclusive` has no override: it is the same for every outlet. The change reaches the tills of the outlet at their next pull, and a sale that exists keeps the rate it was billed with. A body that changes nothing records no audit entry. A cashier device calls it for its staff member, in its own outlet only. The write is recorded as `outlet_bill_settings.update`, with the changed field only.",
+    params(
+        ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
+        StaffPrincipal,
+    ),
     request_body(
         content = OutletBillSettingsUpdate,
         description = "The new rate of the outlet, or null to clear it.",
         example = json!({"pbjtRate": "8.5"}),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = OK, description = "The bill settings of the outlet after the change.", body = OutletBillSettingsBody),
         (status = BAD_REQUEST, response = inline(OutletBillSettingsInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(OutletSettingWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletWriteRefused)),
         (status = NOT_FOUND, response = inline(OutletMissing)),
         (status = CONFLICT, response = inline(UpdateOutletConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -457,7 +464,7 @@ pub(super) async fn get_outlet_bill_settings(
     ),
 )]
 pub(super) async fn update_outlet_bill_settings(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
     body: Result<ApiJson<OutletBillSettingsUpdate>, Response>,
@@ -467,11 +474,11 @@ pub(super) async fn update_outlet_bill_settings(
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
     let rate = body.pbjt_rate.as_deref().map(parse_rate).transpose()?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_write(&database, Permission::BillSettingsManage)
+        .await?;
     ensure_writable(&tx).await?;
-    let outlet = find_in_scope(&tx, &principal.session, outlet_id, true).await?;
+    let outlet = find_in_scope(&tx, &person, outlet_id, true).await?;
     if outlet.archived_at.is_some() {
         return Err(ApiError::OutletArchived.into());
     }
@@ -492,7 +499,7 @@ pub(super) async fn update_outlet_bill_settings(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                person.actor(),
                 "outlet_bill_settings.update",
                 "outlet_bill_settings",
                 outlet_id,

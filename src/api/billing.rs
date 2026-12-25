@@ -18,14 +18,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{
     IntoParams, ToSchema,
-    openapi::{
-        ArrayBuilder, ObjectBuilder, Ref, Schema, Type,
-        schema::{AllOfBuilder, OneOfBuilder},
-    },
+    openapi::{ArrayBuilder, Ref, Schema, Type, schema::AllOfBuilder},
 };
 
 use super::{
-    envelope::{Meta, array_result, object_result, success_body},
+    envelope::{Meta, array_result, nullable_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyRequest, InvalidQueryRequest,
         NotSignedIn, PayloadTooLarge, database_error, response_examples, response_type,
@@ -52,7 +49,7 @@ use crate::{
 
 /// Whether an invoice still waits for the transfer.
 ///
-/// - `open`: issued and not paid. It carries the bank details to pay it, and it changes when outlets are added or archived or the interval changes.
+/// - `open`: issued and not paid. It changes when outlets are added or archived before the later of the start of its period and its issue, or when the interval changes.
 /// - `paid`: paid in full. A paid invoice never changes.
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -64,7 +61,7 @@ pub(super) enum InvoiceStatus {
 
 impl InvoiceStatus {
     // The value is also the text of the `status` column.
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Open => "open",
             Self::Paid => "paid",
@@ -105,7 +102,7 @@ pub(super) struct Subscription {
     /// End of the 30-day trial.
     #[schema(format = DateTime, examples("2027-01-18T09:00:00.000Z"))]
     trial_ends_at: String,
-    /// Start of the paid period. Null before the first payment.
+    /// Start of the paid run. A payment made while the state is `active` moves only `currentPeriodEnd`, so the two can be several intervals apart. The dates of one period are on its invoice. Null before the first payment.
     #[schema(required = true, format = DateTime, examples("2027-01-18T09:00:00.000Z"))]
     current_period_start: Option<String>,
     /// End of the paid period. Null before the first payment.
@@ -122,7 +119,8 @@ pub(super) struct Subscription {
     billable_outlets: u64,
 }
 
-fn subscription_example() -> Value {
+/// The documented example of a `Subscription`, also embedded in the `PlatformTenantDetail` example.
+pub(super) fn subscription_example() -> Value {
     json!({
         "status": subscription::example(),
         "billingInterval": "monthly",
@@ -408,7 +406,7 @@ fn subscription_status() -> Schema {
     )
 }
 
-fn interval() -> Schema {
+pub(super) fn interval() -> Schema {
     AllOfBuilder::new()
         .item(Ref::from_schema_name("BillingInterval"))
         .schema_type(Type::String)
@@ -418,14 +416,11 @@ fn interval() -> Schema {
 }
 
 fn nullable_interval() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name("BillingInterval"))
-        .description(Some(
-            "The interval the tenant chose. Null while it has not chosen, which bills monthly.",
-        ))
-        .examples([json!("monthly")])
-        .into()
+    nullable_result(
+        "BillingInterval",
+        "The interval the tenant chose. Null while it has not chosen, which bills monthly.",
+        json!("monthly"),
+    )
 }
 
 fn lines_schema() -> Schema {
@@ -438,14 +433,11 @@ fn lines_schema() -> Schema {
 }
 
 fn transfer() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name(InvoiceTransfer::name()))
-        .description(Some(
-            "What to transfer and where. Null unless the invoice is open.",
-        ))
-        .examples([transfer_example()])
-        .into()
+    nullable_result(
+        InvoiceTransfer::name(),
+        "What to transfer and where. Null unless the invoice is open.",
+        transfer_example(),
+    )
 }
 
 response_examples!(
@@ -518,8 +510,8 @@ impl BillingCaller {
         self.session.tenant_id
     }
 
-    fn staff_id(&self) -> Uuid {
-        self.session.staff_id
+    fn actor(&self) -> Actor {
+        self.session.actor()
     }
 }
 
@@ -544,12 +536,21 @@ where
 // The subscription as the back office shows it, from its row and the outlet count of the
 // transaction.
 async fn read_subscription(tx: &TenantTx, row: SubscriptionRow) -> Result<Subscription, ApiError> {
-    let status = subscription::status(&row, TimeDateTimeWithTimeZone::now_utc());
     let billable_outlets = outlet::Entity::find()
         .filter(outlet::Column::ArchivedAt.is_null())
         .count(tx)
         .await
         .map_err(database_error)?;
+    subscription_of(row, billable_outlets)
+}
+
+/// The subscription of a tenant now, from its row and the number of its outlets that are not
+/// archived. The console builds it here too, so it shows what the tenant reads.
+pub(super) fn subscription_of(
+    row: SubscriptionRow,
+    billable_outlets: u64,
+) -> Result<Subscription, ApiError> {
+    let status = subscription::status(&row, TimeDateTimeWithTimeZone::now_utc());
     Ok(Subscription {
         grace_ends_at: status.grace_ends_at(),
         deletion_scheduled_at: status.deletion_scheduled_at(),
@@ -680,7 +681,7 @@ pub(super) async fn update_subscription_interval(
         changes
             .write(
                 &tx,
-                Actor::Staff(caller.staff_id()),
+                caller.actor(),
                 "subscription.update",
                 "subscription",
                 tx.tenant_id(),
@@ -776,6 +777,8 @@ fn invoice_of(
         tax_rate_percent: None,
         tax_base: None,
         tax_amount: 0,
+        // `operator_invoice_total` gives the console the same amount, and a payment is checked
+        // against that. Change both together.
         total: subtotal,
         buyer_name: row.buyer_name,
         buyer_tax_id: None,

@@ -66,7 +66,7 @@ success_body!(
     operation_id = "registerPushToken",
     tag = super::PUSH_TOKENS_TAG,
     summary = "Register the push token of the owner app",
-    description = "Stores the FCM token of the sign-in session of the caller, so the server can send push alerts to this install. It is idempotent: the call replaces the token that the session stored, so a new token from FCM needs no delete first. A token that another session of the tenant stored, such as a phone that signed in again, moves to this session. There is one token per session and no switch per outlet. The server sends a high-priority data message that holds only `PushAlertPayload`, so the app loads the data after a tap. The kinds are described in `PushAlertType`. A person gets an alert only when the profile is active, works in the outlet of the event and holds the permission of the screen the tap opens: `shifts.view` for `shift_closed`, `stock.view` for `low_stock` and `devices.view` for `device_silent`. The permission and the outlets are read when the event happens. The alert arrives within a few minutes of the event, and a phone that was offline gets one message of each kind at most. A message that could not be sent for 24 hours is dropped. The server drops the token when the session ends or when FCM says the token is no longer valid. A shift that a manager closes with `forceCloseShift` sends no alert. It needs no permission beyond the session, it works in a tenant in `read_only`, a cookie session gets 401 `E-110006`, and the write is not recorded in the audit log.",
+    description = "Stores the FCM token of the sign-in session of the caller, so the server can send push alerts to this install. It is idempotent: the call replaces the token that the session stored, so a new token from FCM needs no delete first. The app calls it after sign-in, at every start of the app while signed in, and whenever FCM gives a new token. A token that another session of the tenant stored, such as a phone that signed in again, moves to this session. There is one token per session and no switch per outlet. The server sends a high-priority data message that holds only `PushAlertPayload`, so the app loads the data after a tap. The kinds are described in `PushAlertType`. A person gets an alert only when the profile is active, works in the outlet of the event and holds the permission of the screen the tap opens: `shifts.view` for `shift_closed`, `stock.view` for `low_stock` and `devices.view` for `device_silent`. The permission and the outlets are read when the event happens. The alert arrives within a few minutes of the event, and a phone that was offline gets one message of each kind at most. A message that could not be sent for 24 hours is dropped. The server drops the token when the session ends or when FCM says the token is no longer valid. A session also ends when its refresh token expires, 30 days after the last refresh and at most 90 days after the sign-in, so an app that only receives alerts refreshes its session in the background and asks the user to sign in before `refreshExpiresAt`. A shift that a manager closes with `forceCloseShift` sends no alert. It needs no permission beyond the session, it works in a tenant in `read_only`, a cookie session gets 401 `E-110006`, and the write is not recorded in the audit log.",
     request_body(
         content = PushTokenRequest,
         description = "The FCM token of this install.",
@@ -104,10 +104,12 @@ pub(super) async fn register_push_token(
         .await
         .map_err(database_error)?;
     // One install has one token, so a token that another session of the tenant holds is that
-    // install's older sign-in.
+    // install's older sign-in. The md5 matches the index, and the comparison of the token rules out
+    // a collision.
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "delete from push_token where tenant_id = $1 and token = $2 and family_id <> $3",
+        "delete from push_token
+         where tenant_id = $1 and md5(token) = md5($2::text) and token = $2 and family_id <> $3",
         [
             tx.tenant_id().into(),
             body.token.clone().into(),

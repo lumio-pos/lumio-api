@@ -6,12 +6,14 @@ use std::{
 
 use reqwest::{Client, StatusCode, redirect::Policy};
 use serde::Serialize;
+use tokio::sync::watch;
 
-use budget::{MailBudget, Pool};
+use budget::{Admission, MailBudget, Pool};
 
 use crate::{
     WebOrigin,
-    identity::{Email, InvitationToken, RegistrationCode, ResetToken},
+    identity::{Email, InvitationToken, RegistrationCode, ResetToken, SetupToken},
+    platform::setup_link::{self, SETUP_LINK_HOURS},
 };
 
 mod budget;
@@ -33,10 +35,27 @@ pub const INVITATION_DAYS: u32 = 7;
 /// An email the API sends. It has no `Debug`, so no log line can print the code, the token or the
 /// address in it.
 pub enum Message {
-    RegistrationCode { to: Email, code: RegistrationCode },
-    AccountExists { to: Email },
-    PasswordReset { to: Email, token: ResetToken },
-    Invitation { to: Email, token: InvitationToken },
+    RegistrationCode {
+        to: Email,
+        code: RegistrationCode,
+    },
+    AccountExists {
+        to: Email,
+    },
+    PasswordReset {
+        to: Email,
+        token: ResetToken,
+    },
+    Invitation {
+        to: Email,
+        token: InvitationToken,
+    },
+    /// It carries the origin of the console, because the mailer holds the one of the back office.
+    PlatformSetup {
+        to: Email,
+        token: SetupToken,
+        console_origin: WebOrigin,
+    },
 }
 
 impl Message {
@@ -46,14 +65,18 @@ impl Message {
             Self::AccountExists { .. } => "account_exists",
             Self::PasswordReset { .. } => "password_reset",
             Self::Invitation { .. } => "invitation",
+            Self::PlatformSetup { .. } => "platform_setup",
         }
     }
 
-    fn pool(&self) -> Pool {
+    // None for a set-up link. Its routes refuse one over their limit, because a link dropped here would
+    // already have ended the access of a person.
+    fn pool(&self) -> Option<Pool> {
         match self {
-            Self::RegistrationCode { .. } => Pool::SignUp,
-            Self::AccountExists { .. } | Self::PasswordReset { .. } => Pool::Account,
-            Self::Invitation { .. } => Pool::Invitation,
+            Self::RegistrationCode { .. } => Some(Pool::SignUp),
+            Self::AccountExists { .. } | Self::PasswordReset { .. } => Some(Pool::Account),
+            Self::Invitation { .. } => Some(Pool::Invitation),
+            Self::PlatformSetup { .. } => None,
         }
     }
 
@@ -99,6 +122,22 @@ impl Message {
                      The link is valid for {INVITATION_DAYS} days and works once. If you did not \
                      expect this invitation, ignore this email.",
                     token.as_str()
+                ),
+            ),
+            Self::PlatformSetup {
+                to,
+                token,
+                console_origin,
+            } => (
+                to,
+                "Set up your access to the Lumio console",
+                format!(
+                    "Open this link to choose your password and to connect an authenticator \
+                     app:\n\n{}\n\n\
+                     The link is valid for {SETUP_LINK_HOURS} hours and works once. If you had \
+                     access before, it has ended. If you did not expect this email, do not open \
+                     the link and tell an Owner of the console.",
+                    setup_link::url(console_origin, token)
                 ),
             ),
         };
@@ -192,7 +231,12 @@ pub struct MailClientError(String);
 /// How emails leave the API. The log transport only says that a mail would go out and never logs
 /// the recipient, the code or the link, which are secrets in a log.
 #[derive(Clone)]
-pub struct MailTransport(Kind);
+pub struct MailTransport {
+    kind: Kind,
+    // Nothing is sent on it: each send under way holds a receiver, so the receivers are the count.
+    // Every clone shares it, so `main` can wait for the sends of the app it gave a clone to.
+    under_way: watch::Sender<()>,
+}
 
 #[derive(Clone)]
 enum Kind {
@@ -235,14 +279,28 @@ impl Resend {
         if status.is_success() {
             Ok(())
         } else {
+            // A revoked key or a sender domain that is not verified: no code goes out until an
+            // operator acts, and the journal check counts ERROR lines only.
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                tracing::error!(
+                    "Resend refused the request, check the API key and the sender domain"
+                );
+            }
             Err(MailError::Status(status))
         }
     }
 }
 
 impl MailTransport {
+    fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            under_way: watch::Sender::new(()),
+        }
+    }
+
     pub fn log() -> Self {
-        Self(Kind::Log)
+        Self::new(Kind::Log)
     }
 
     // The endpoint is a parameter so a test can point it at a local server.
@@ -252,12 +310,25 @@ impl MailTransport {
         from: MailFrom,
     ) -> Result<Self, MailClientError> {
         let client = hardened_client(SEND_TIMEOUT).map_err(MailClientError)?;
-        Ok(Self(Kind::Resend(Arc::new(Resend {
+        Ok(Self::new(Kind::Resend(Arc::new(Resend {
             client,
             endpoint: endpoint.to_owned(),
             key,
             from,
         }))))
+    }
+
+    /// Waits until no email is under way, `limit` at most. A send runs in a task of its own, which
+    /// the runtime drops when the service stops, so call this before that. It logs how many emails
+    /// the limit left behind.
+    pub async fn wait_for_sends(&self, limit: Duration) {
+        if tokio::time::timeout(limit, self.under_way.closed())
+            .await
+            .is_err()
+        {
+            let count = self.under_way.receiver_count();
+            tracing::warn!(count, "emails given up, they were not sent in time");
+        }
     }
 }
 
@@ -268,6 +339,8 @@ impl MailTransport {
 pub(crate) fn hardened_client(timeout: Duration) -> Result<Client, String> {
     install_crypto_provider();
     Client::builder()
+        // Resend answers 403 to a request without one, and reqwest sends none by itself.
+        .user_agent("lumio-api")
         .timeout(timeout)
         .redirect(Policy::none())
         .no_proxy()
@@ -313,17 +386,31 @@ impl Mailer {
     }
 
     /// Starts the send in its own task and returns at once. A failure is logged with its kind and
-    /// never retried. A message over the hourly budget of its pool is not sent and is logged the
-    /// same way, and the caller answers as if it had gone, so the budget shows nothing about the
-    /// address. A message over the in-flight limit waits in its task for a slot.
+    /// never retried. A message over the hourly budget of its pool is not sent and is logged
+    /// without the address, at ERROR for the first one of a window and at WARN after it. The
+    /// caller answers as if it had gone, so the budget shows nothing about the address. A message
+    /// over the in-flight limit waits in its task for a slot.
     pub fn send(&self, message: Message) {
-        if !self.budget.admit(message.pool(), Instant::now()) {
-            tracing::warn!(kind = message.kind(), "email not sent, mail budget spent");
-            return;
+        if let Some(pool) = message.pool() {
+            match self.budget.admit(pool, Instant::now()) {
+                Admission::Sent => {}
+                // An ERROR line raises an incident: a pool that is spent is a flood or a limit
+                // that is too low, and a person has to look. One a window is enough for that.
+                Admission::FirstRefusal => {
+                    tracing::error!(kind = message.kind(), "email not sent, mail budget spent");
+                    return;
+                }
+                Admission::LaterRefusal => {
+                    tracing::warn!(kind = message.kind(), "email not sent, mail budget spent");
+                    return;
+                }
+            }
         }
         let mailer = self.clone();
+        let under_way = self.transport.under_way.subscribe();
         tokio::spawn(async move {
-            // Waits for a slot instead of dropping the mail: the hourly pools bound how many tasks
+            let _under_way = under_way;
+            // Waits for a slot instead of dropping the mail: the hourly limits bound how many tasks
             // wait. Held until the send ends, so the in-flight limit counts it.
             let Ok(_permit) = Arc::clone(&mailer.budget.in_flight).acquire_owned().await else {
                 tracing::error!(kind = message.kind(), "email not sent, mail slots closed");
@@ -337,7 +424,7 @@ impl Mailer {
     }
 
     async fn deliver(&self, mail: &Mail) -> Result<(), MailError> {
-        match &self.transport.0 {
+        match &self.transport.kind {
             Kind::Log => {
                 tracing::info!(kind = mail.kind, "email not sent, no sender is set up");
                 Ok(())
@@ -370,8 +457,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_message_over_the_budget_is_logged_without_its_address_and_not_sent() {
+    // What a mailer whose pools take one message each logs while it sends these.
+    async fn logs_of(messages: impl IntoIterator<Item = Message>) -> String {
         let logs = Logs::default();
         let writer = logs.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -385,20 +472,51 @@ mod tests {
             web_origin: WebOrigin::parse("https://app.lumio.test").unwrap(),
             budget: Arc::new(MailBudget::with_limits(8, 1, 1, 1, Instant::now())),
         };
-        for _ in 0..2 {
-            mailer.send(Message::AccountExists {
-                to: Email::parse("siti@warungsiti.example").unwrap(),
-            });
+        for message in messages {
+            mailer.send(message);
         }
         tokio::task::yield_now().await;
+        String::from_utf8(logs.0.lock().unwrap().clone()).unwrap()
+    }
 
-        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-        let dropped: Vec<_> = logs
-            .lines()
+    fn address() -> Email {
+        Email::parse("siti@warungsiti.example").unwrap()
+    }
+
+    fn dropped(logs: &str) -> Vec<&str> {
+        logs.lines()
             .filter(|line| line.contains("email not sent, mail budget spent"))
-            .collect();
-        assert_eq!(dropped.len(), 1, "{logs}");
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_message_over_the_budget_is_logged_without_its_address_and_not_sent() {
+        let notice = || Message::AccountExists { to: address() };
+        let logs = logs_of([notice(), notice(), notice()]).await;
+
+        let dropped = dropped(&logs);
+        assert_eq!(dropped.len(), 2, "{logs}");
+        assert!(dropped[0].contains(r#""level":"ERROR""#), "{logs}");
+        assert!(dropped[1].contains(r#""level":"WARN""#), "{logs}");
         assert!(dropped[0].contains(r#""kind":"account_exists""#), "{logs}");
         assert!(!logs.contains("warungsiti"), "{logs}");
+    }
+
+    #[tokio::test]
+    async fn no_spent_pool_drops_a_setup_link() {
+        let invitation = || Message::Invitation {
+            to: address(),
+            token: InvitationToken::generate().unwrap(),
+        };
+        let setup = || Message::PlatformSetup {
+            to: address(),
+            token: SetupToken::generate().unwrap(),
+            console_origin: WebOrigin::parse("https://console.lumio.test").unwrap(),
+        };
+        let logs = logs_of([invitation(), invitation(), setup(), setup()]).await;
+
+        let dropped = dropped(&logs);
+        assert_eq!(dropped.len(), 1, "{logs}");
+        assert!(dropped[0].contains(r#""kind":"invitation""#), "{logs}");
     }
 }

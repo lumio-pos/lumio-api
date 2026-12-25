@@ -36,9 +36,10 @@ const MAX_TOKEN_LIFETIME_SECS: u64 = 3600;
 // after the same time.
 const MESSAGE_TTL: &str = "86400s";
 
-// FCM's own spelling of the two answers that say the token itself is dead.
+// FCM's own spelling of the answers that say the token itself is dead.
 const UNREGISTERED: &str = "UNREGISTERED";
 const SENDER_ID_MISMATCH: &str = "SENDER_ID_MISMATCH";
+const INVALID_ARGUMENT: &str = "INVALID_ARGUMENT";
 
 /// Why the FCM client could not be built, such as an empty root store. reqwest's own text is only
 /// "builder error", so this keeps the reason. The builder never holds the key.
@@ -77,15 +78,15 @@ pub(crate) enum Outcome {
     TokenGone,
     /// FCM refused this message and a repeat would be refused too.
     Rejected(SendDetail),
-    /// FCM could not take the message now, or answered in a way no rule covers, such as a 404 that
-    /// is not `UNREGISTERED`. The delay is the least FCM asked for. A message that nobody can
-    /// place waits and backs off, so it never holds up the messages behind it.
+    /// FCM or the token endpoint could not answer now, or FCM answered in a way no rule covers,
+    /// such as a 404 that is not `UNREGISTERED`. The delay is the least FCM asked for. A message
+    /// that nobody can place waits and backs off, so it never holds up the messages behind it.
     Retry {
         after: Option<Duration>,
         detail: SendDetail,
     },
     /// The key or the setup is at fault, not the message: nothing will go until it is fixed. The
-    /// token exchange failed, or FCM answered 401.
+    /// token exchange was refused, or FCM answered 401 or 403.
     Fault(SendDetail),
 }
 
@@ -138,7 +139,7 @@ impl FcmClient {
     pub(crate) async fn send(&self, device_token: &str, alert: PushAlertType) -> Outcome {
         let access = match self.access_token().await {
             Ok(access) => access,
-            Err(detail) => return Outcome::Fault(detail),
+            Err(outcome) => return outcome,
         };
         let url = format!(
             "{}/v1/projects/{}/messages:send",
@@ -177,15 +178,18 @@ impl FcmClient {
             return Outcome::Delivered;
         }
         let after = retry_after(&response);
+        let (error_code, error_status) = error_code(response).await;
         let detail = SendDetail {
             status: Some(status),
-            error_code: error_code(response).await,
+            error_code: error_code.clone().or(error_status),
             kind: "FCM refused the message",
         };
-        match (status.as_u16(), detail.error_code.as_deref()) {
-            (404, Some(UNREGISTERED)) | (403, Some(SENDER_ID_MISMATCH)) => Outcome::TokenGone,
+        match (status.as_u16(), error_code.as_deref()) {
+            (404, Some(UNREGISTERED))
+            | (400, Some(INVALID_ARGUMENT))
+            | (403, Some(SENDER_ID_MISMATCH)) => Outcome::TokenGone,
             (400, _) => Outcome::Rejected(detail),
-            (401, _) => {
+            (401 | 403, None) => {
                 // The token may have been revoked, so the next run asks for a new one.
                 *self.0.token.lock().await = None;
                 Outcome::Fault(detail)
@@ -200,7 +204,7 @@ impl FcmClient {
 
     // The cached token, or a new one. The lock is held over the exchange, so two sends never
     // exchange at once.
-    async fn access_token(&self) -> Result<AccessToken, SendDetail> {
+    async fn access_token(&self) -> Result<AccessToken, Outcome> {
         let mut cached = self.0.token.lock().await;
         if let Some(token) = cached.as_ref().filter(|t| t.renew_at > Instant::now()) {
             return Ok(token.token.clone());
@@ -211,11 +215,13 @@ impl FcmClient {
         Ok(token)
     }
 
-    async fn exchange(&self) -> Result<CachedToken, SendDetail> {
-        let failed = |kind| SendDetail {
-            status: None,
-            error_code: None,
-            kind,
+    async fn exchange(&self) -> Result<CachedToken, Outcome> {
+        let failed = |kind| {
+            Outcome::Fault(SendDetail {
+                status: None,
+                error_code: None,
+                kind,
+            })
         };
         let issued_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -241,13 +247,21 @@ impl FcmClient {
             .body(body)
             .send()
             .await
-            .map_err(|error| no_answer(&error))?;
+            .map_err(|error| Outcome::Retry {
+                after: None,
+                detail: no_answer(&error),
+            })?;
         let status = response.status();
         if !status.is_success() {
-            return Err(SendDetail {
+            let after = retry_after(&response);
+            let detail = SendDetail {
                 status: Some(status),
                 error_code: None,
-                kind: "the token endpoint refused the assertion",
+                kind: "the token endpoint answered with an error",
+            };
+            return Err(match status.as_u16() {
+                429 | 500..=599 => Outcome::Retry { after, detail },
+                _ => Outcome::Fault(detail),
             });
         }
         let answer: TokenAnswer = response
@@ -290,17 +304,49 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
-// The FCM error code of an error body: the `errorCode` of the FCM detail, else the canonical
-// `status`. The message is not read, because it can quote the token.
-async fn error_code(response: reqwest::Response) -> Option<String> {
-    let body: Value = response.json().await.ok()?;
-    let error = body.get("error")?;
-    error
-        .get("details")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find_map(|detail| detail.get("errorCode")?.as_str())
-        .or_else(|| error.get("status")?.as_str())
-        .map(str::to_owned)
+// The `errorCode` of the FCM detail in an error body, and the canonical `status`. A body that names
+// a wrong field is about our message, so it has no code: `INVALID_ARGUMENT` stands for both and
+// means a dead token only when the message is right
+// (https://firebase.google.com/docs/cloud-messaging/error-codes). The text of the error is not
+// read, because it can quote the token.
+async fn error_code(response: reqwest::Response) -> (Option<String>, Option<String>) {
+    let body: Value = response.json().await.unwrap_or_default();
+    let error = &body["error"];
+    let details = error["details"].as_array().map_or(&[][..], Vec::as_slice);
+    let code = details
+        .iter()
+        .find_map(|detail| detail["errorCode"].as_str())
+        .filter(|_| {
+            !details
+                .iter()
+                .any(|detail| detail["fieldViolations"].is_array())
+        });
+    (
+        code.map(str::to_owned),
+        error["status"].as_str().map(str::to_owned),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn an_error_that_names_a_wrong_field_has_no_fcm_code() {
+        let fcm = json!({"errorCode": INVALID_ARGUMENT});
+        let field = json!({"fieldViolations": [{"field": "message.android.ttl"}]});
+        for (details, code) in [
+            (json!([fcm]), Some(INVALID_ARGUMENT)),
+            (json!([field]), None),
+            (json!([fcm, field]), None),
+        ] {
+            let body = json!({"error": {"status": INVALID_ARGUMENT, "details": details}});
+            let response = axum::http::Response::new(body.to_string());
+            let (found, status) = error_code(response.into()).await;
+            assert_eq!(found.as_deref(), code, "{body}");
+            assert_eq!(status.as_deref(), Some(INVALID_ARGUMENT));
+        }
+    }
 }
