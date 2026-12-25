@@ -51,7 +51,7 @@ One entry of the history. The server sets every field.
 | `actorKind` | string, enum | required | read-only, `lumio_staff` or `shop` | `lumio_staff`: the person of Lumio. `shop`: a person of the tenant. |
 | `actorName` | string | required | read-only | The name of the person at that time. |
 | `action` | string | required | read-only | One of the actions `support_access.*` of `platform.md`, "Audit actions". A client shows one that it does not know as it is. |
-| `details` | object | nullable | read-only | The same keys as in the log of the console, such as `outletName`, `businessDateFrom` and `receiptNumber`. |
+| `details` | object | nullable | read-only | The keys of the log of the console (`platform.md`, "Audit actions"), and for `support_access.open_sale` also `receiptNumber`, which only this history has. |
 
 ## Operations
 

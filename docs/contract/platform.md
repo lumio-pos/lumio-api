@@ -722,7 +722,7 @@ A removal and a new set-up link end the requests in the same transaction as the 
 Two requests at the same moment:
 
 - A read holds a lock on its access until it has written its entries and read its rows. An end by the shop waits for that lock. So a read is either finished and logged before the end, or refused with `E-700033`.
-- The 7 days and the 24 hours are compared after the lock, with the clock of the database.
+- The 7 days and the 24 hours are compared after the lock, with `clock_timestamp()` and not with `now()`, which is the time before the wait for the lock. The time of an answer, of an end and of an entry comes from it too.
 
 #### How a read reaches the rows of a shop
 
@@ -738,7 +738,7 @@ Two requests at the same moment:
 
 - One entry in the log of the console and one in the history of the shop, for each answer of the four reads under support access. They have the same action and the same details, but for `receiptNumber` ("Audit actions").
 - Both are committed before the answer goes out. When one of them cannot be written, the request answers 500 or 503 and shows nothing. An answer that is lost on the way stays in both, and a repeat is an entry of its own.
-- A list request without a `cursor` writes an entry. One with a `cursor` writes an entry only when the caller has none for the same list, with the same outlet and the same days, under this access, so nobody reads a list without an entry by making a cursor. A page that writes none holds only rows that the server received before the newest of those entries, so what came in later needs a new entry.
+- A list request without a `cursor` writes an entry. One with a `cursor` writes an entry only when the caller has none for the same list, with the same outlet and the same days, under this access, so nobody reads a list without an entry by making a cursor. A page that writes none holds only rows that the server received at least a minute before the newest of those entries, so what came in later needs a new entry. The minute is for a push that had begun and was not finished when the entry was written.
 - A refused request, an unknown sale or operation, and an `outletId` that the shop does not have write nothing, because the answer holds nothing of the shop.
 - An access that ends without the shop writes nothing. The end is in `expiresAt`, and a removal or a new set-up link has its own entry in the log of the console.
 - The entries of the shop, for its answers and ends, come into the log of the console through a function that takes the shop from the transaction. `lumio_app`, the role of the routes of a shop, gets no right on the log, and it can only read the requests and the history.
