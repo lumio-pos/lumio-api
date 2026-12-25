@@ -52,14 +52,18 @@ pub(super) struct Level {
 }
 
 impl Level {
-    /// What one unit costs: the average, or the typed cost of the item while there is no average.
-    /// None is unknown.
     pub(super) fn unit_cost_e4(&self) -> Option<i64> {
-        if self.average_cost_e4 > 0 {
-            Some(self.average_cost_e4)
-        } else {
-            self.typed_cost_e4
-        }
+        unit_cost_e4(self.average_cost_e4, self.typed_cost_e4)
+    }
+}
+
+/// What one unit costs: the average, or the typed cost of the item while there is no average.
+/// None is unknown.
+pub(super) fn unit_cost_e4(average_cost_e4: i64, typed_cost_e4: Option<i64>) -> Option<i64> {
+    if average_cost_e4 > 0 {
+        Some(average_cost_e4)
+    } else {
+        typed_cost_e4
     }
 }
 

@@ -156,6 +156,13 @@ pub(in crate::api) struct StockLevel {
         examples("1100")
     )]
     average_cost_amount: Option<String>,
+    /// What one unit costs in the outlet now, in rupiah with up to 4 decimals: the moving average, or the `costAmount` of the item while the average is 0. The value of the stock is `onHand` times this, and 0 for a level below 0 or with `isStocked` false. `0` is known to cost nothing. Null when no cost is known, and without `costs.view`, but not for a cashier device that reads the levels of its outlet.
+    #[schema(
+        required = true,
+        pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$",
+        examples("1100")
+    )]
+    unit_cost_amount: Option<String>,
     /// The quantity at or below which the level counts as low. Null when the item has none.
     #[schema(
         required = true,
@@ -228,6 +235,7 @@ fn level_example() -> serde_json::Value {
         "isStocked": true,
         "onHand": "12.5",
         "averageCostAmount": "1100",
+        "unitCostAmount": "1100",
         "lowStockThreshold": "5",
         "isLow": false,
         "isNegative": false,
@@ -339,6 +347,7 @@ struct LevelRow {
     is_stocked: bool,
     on_hand_milli: i64,
     average_cost_e4: i64,
+    cost_e4: Option<i64>,
     low_stock_threshold_milli: Option<i64>,
     is_low: bool,
     is_negative: bool,
@@ -346,7 +355,7 @@ struct LevelRow {
 }
 
 const LEVEL_COLUMNS: &str = "select l.outlet_id, l.item_id, i.name as item_name, i.unit,
-        i.is_ingredient, i.is_stocked,
+        i.is_ingredient, i.is_stocked, i.cost_e4,
         l.on_hand_milli, l.average_cost_e4, l.low_stock_threshold_milli, l.is_low, l.is_negative,
         l.updated_at
     from stock_level l
@@ -362,6 +371,8 @@ impl LevelRow {
             is_stocked: self.is_stocked,
             on_hand: quantity_text(self.on_hand_milli),
             average_cost_amount: costs.show(self.average_cost_e4.into()),
+            unit_cost_amount: ledger::unit_cost_e4(self.average_cost_e4, self.cost_e4)
+                .and_then(|cost_e4| costs.show(cost_e4.into())),
             low_stock_threshold: self.low_stock_threshold_milli.map(quantity_text),
             is_low: self.is_low,
             is_negative: self.is_negative,
@@ -460,7 +471,7 @@ response_examples!(
     operation_id = "listStockLevels",
     tag = crate::api::STOCK_TAG,
     summary = "List the stock levels of an outlet",
-    description = "Returns one page of the stock levels of the outlet: the items that have had a movement or a threshold there. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the costs, so it has them for the time without internet. It shows them only to a staff member whose role has `stock.view`, and the costs only with `costs.view`, because the server does not know here who is signed in on it. Another outlet answers 403 `E-180002`. An item whose `isStocked` was switched off later keeps its level and shows here. `search` finds a part of an item name, whatever the case. `status` `low` lists the levels at or below their threshold and the negative ones, and `negative` lists the ones below 0. The order is `sort`, then the item id, so levels that tie never skip or repeat across pages. `averageCostAmount` is null for a user without `costs.view`. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`. A `sort` or `status` that is not listed, or a page that is out of bounds, answers 400 `E-100008`.",
+    description = "Returns one page of the stock levels of the outlet: the items that have had a movement or a threshold there. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the costs, so it has them for the time without internet. It shows them only to a staff member whose role has `stock.view`, and the costs only with `costs.view`, because the server does not know here who is signed in on it. Another outlet answers 403 `E-180002`. An item whose `isStocked` was switched off later keeps its level and shows here. `search` finds a part of an item name, whatever the case. `status` `low` lists the levels at or below their threshold and the negative ones, and `negative` lists the ones below 0. The order is `sort`, then the item id, so levels that tie never skip or repeat across pages. The costs are null for a user without `costs.view`. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`. A `sort` or `status` that is not listed, or a page that is out of bounds, answers 400 `E-100008`.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         StockLevelListQuery,
@@ -533,7 +544,7 @@ pub(in crate::api) async fn list_stock_levels(
     operation_id = "getStockLevel",
     tag = crate::api::STOCK_TAG,
     summary = "Get the stock level of an item in an outlet",
-    description = "Returns the level of one item in the outlet. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the cost, as in `listStockLevels`. An item that does not exist, belongs to another tenant, or has no level in the outlet answers 404 `E-220001`. An item whose `isStocked` was switched off later keeps its level and shows here. `averageCostAmount` is null for a user without `costs.view`. It works when the tenant is `read_only`.",
+    description = "Returns the level of one item in the outlet. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the cost, as in `listStockLevels`. An item that does not exist, belongs to another tenant, or has no level in the outlet answers 404 `E-220001`. An item whose `isStocked` was switched off later keeps its level and shows here. The costs are null for a user without `costs.view`. It works when the tenant is `read_only`.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         ("itemId" = String, Path, format = "uuid", description = "The item or ingredient.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"),

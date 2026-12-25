@@ -148,6 +148,7 @@ Stock of one item in one outlet. A row exists once the item has had a movement, 
 | `isStocked` | boolean | required | | False when the item keeps no stock any more: the level stays, and a write for it answers `E-220002`. Settled by the session on 25 December 2026 (LUM-117). |
 | `onHand` | string, decimal | required | pattern `^-?[0-9]{1,12}(\.[0-9]{1,3})?$` | Quantity on hand in the base unit. Negative is allowed. |
 | `averageCostAmount` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,4})?$` | Moving-average cost per base unit, rupiah. `"0"` before the first receipt (C59). While it is 0, the typed cost of the item counts. Null without `costs.view`, but not for a till that reads the levels of its outlet. |
+| `unitCostAmount` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,4})?$` | What one unit costs in the outlet now, rupiah: `averageCostAmount`, or the typed cost of the item while the average is 0 ("Cost of a unit"). The value of the stock is `onHand` times this, and 0 for a level below 0 or with `isStocked` false. Null when no cost is known, and without `costs.view` as `averageCostAmount`. Settled by the session on 25 December 2026 (LUM-324). |
 | `lowStockThreshold` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,3})?$` | Alert level. Null means no alert level. |
 | `isLow` | boolean | required | | True when a threshold is set and `onHand` is at or below it, so a negative level with a threshold is low. A negative level with no threshold has `isNegative` true and `isLow` false. |
 | `isNegative` | boolean | required | | True when `onHand` is below zero. |
@@ -325,7 +326,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Request: path `outletId`. Query `search` (text in the item name), `status` (`all` default, `low`, `negative`), `page` (default 1), `pageSize` (default 50, max 200), `sort` (`itemName` default, `-itemName`, `onHand`, `-onHand`).
 - Response: 200, `result` is an array of `StockLevel`. Offset paging with a total (the list is bounded by the catalogue).
 - Errors: `invalid_query`. 403 `E-180002` for a till that names any other outlet than its own, an unknown one included.
-- Rules: lists items that have a stock level row, including items with a threshold only. `status=low` includes negative items. A till gets `averageCostAmount` and shows the levels only to a staff member with `stock.view`, and the cost only with `costs.view`.
+- Rules: lists items that have a stock level row, including items with a threshold only. `status=low` includes negative items. A till gets the costs and shows the levels only to a staff member with `stock.view`, and the costs only with `costs.view`.
 - Status: Proposal (O1.STK).
 
 ### getStockLevel
