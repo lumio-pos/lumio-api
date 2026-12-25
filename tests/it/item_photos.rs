@@ -486,24 +486,47 @@ fn stalled_upload(owner: &SignedIn, reading: &UnboundedSender<()>) -> Request<Bo
 }
 
 #[tokio::test]
-async fn a_ninth_upload_at_once_answers_503_before_its_body_is_read() {
-    let shop = Shop::open().await;
+async fn a_user_with_many_uploads_shuts_nobody_out_and_the_rest_waits_for_a_place() {
+    let mut shop = Shop::open().await;
+    let manager = shop.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
     let (reading, mut read) = unbounded_channel();
-    let mut held = JoinSet::new();
-    for _ in 0..8 {
+    let mut held = Vec::new();
+    for _ in 0..2 {
         let (app, request) = (shop.f.app.clone(), stalled_upload(&shop.owner, &reading));
-        held.spawn(async move { common::send(&app, request).await });
+        held.push(tokio::spawn(
+            async move { common::send(&app, request).await },
+        ));
         read.recv().await.unwrap();
     }
+    let mut waiting = JoinSet::new();
+    for _ in 0..8 {
+        let (app, request) = (shop.f.app.clone(), stalled_upload(&shop.owner, &reading));
+        waiting.spawn(async move { common::send(&app, request).await });
+    }
 
-    let ninth = common::send(&shop.f.app, stalled_upload(&shop.owner, &reading));
-    let reply = tokio::time::timeout(Duration::from_secs(10), ninth)
+    let path = photo_path(201);
+    let other = shop
+        .f
+        .put_file(&path, &manager, Some("image/png"), png(64, 64));
+    let reply = tokio::time::timeout(Duration::from_secs(10), other)
         .await
-        .expect("a full room refuses and does not read");
-    assert_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "E-210019", "_root");
+        .expect("the uploads of the owner leave places for the manager");
+    ok(&reply);
+    assert!(
+        read.try_recv().is_err(),
+        "a third upload of the owner was read"
+    );
+
+    // The client of one goes away in the middle, and its place goes to one that waits.
+    held.remove(0).abort();
+    tokio::time::timeout(Duration::from_secs(10), read.recv())
+        .await
+        .expect("the place came free")
+        .unwrap();
     assert!(read.try_recv().is_err());
 
-    held.shutdown().await;
+    waiting.shutdown().await;
+    held.remove(0).abort();
     ok(&shop.upload(201, "image/png", png(64, 64)).await);
 }
 
