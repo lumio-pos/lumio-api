@@ -592,7 +592,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: query `cursor`, `limit`, `outletId` (uuid), `businessDateFrom`, `businessDateTo` (dates, both inclusive).
 - Response: 200, `result` is an array of `SaleSummary` (`sales-refunds.md`), cursor paging.
 - Errors, in the order of the checks: 404 `E-700011`. 403 `E-700033`. 400 `E-600001`. 400 `E-600002`.
-- Rules: newest first, by `soldAt` and then `id`. Without `businessDateTo` the last day is the business date of now, in the outlet of the filter or in the outlet that is furthest ahead, or the latest business date of a sale when that is later, because the clock of a till can be ahead. Without `businessDateFrom` the first day is 92 days before the last day, which makes 93 days, the longest range of `reports-owner-app.md` (C56). So every list has a first and a last day, and the entry names both. An `outletId` that the shop does not have gives an empty page.
+- Rules: newest first, by `soldAt` and then `id`. Without `businessDateTo` the last day is the business date of now, in the outlet of the filter or in the outlet that is furthest ahead, or the latest business date of a sale when that is up to 7 days later, because the clock of a till can be ahead. A sale beyond that is found with its own dates. Without `businessDateFrom` the first day is 92 days before the last day, which makes 93 days, the longest range of `reports-owner-app.md` (C56). So every list has a first and a last day, and the entry names both. An `outletId` that the shop does not have gives an empty page.
 - Status: Decided (PRD, story 11). Proposal for the shape (LUM-360).
 
 ### getPlatformSupportSale
@@ -715,7 +715,7 @@ Who and how long:
 | The staff member signs out, or gets another role with the permission | Nothing. | Nothing. |
 | The shop is suspended or in `read_only` | Nothing. The shop can still answer. | Nothing. The shop can still end it. |
 | The data of the shop is deleted | It is deleted. | It is deleted, and every request answers 404 `E-700011`. The entries in the log of the console stay until their 3 years are over. |
-| The database is restored | It ends. | It ends, because the restore can bring back an access that the shop had ended. `db/after_restore.sql` does it, before the API starts. |
+| The database is restored | It ends. | It ends, because the restore can bring back an access that the shop had ended. `db/after_restore.sql` does it, before the API starts. The entries of reads after the restore point are lost in both logs ("What the runbook needs with this"). |
 
 A removal and a new set-up link end the requests in the same transaction as the change itself, in every shop. `createPlatformSupportAccess` takes the same lock on the staff row and looks there again that its session is live and its role has the permission. So no request comes in after the end.
 
@@ -730,13 +730,13 @@ Two requests at the same moment:
 - `lumio_owner` is no superuser and has no `BYPASSRLS`. The tables of a shop have forced row-level security, so it counts for their owner too. The function sets the shop (`app.tenant_id`) for its own work and clears it at the end, so the policy `tenant_isolation` gives it the rows of this one shop only.
 - `sale`, its parts, `refund` and `sync_quarantine` have no policy that reads across shops, and get none. `device` and `outlet` have one, for other functions, so a function that reads them names the shop in its condition as well.
 - The function of a read under support access does all of it in one transaction, in this order: it locks and checks the access, reads the rows, writes the two entries, and returns the rows. No route gets a row without the other steps.
-- The tables of the requests and of the history belong to the shop and have forced row-level security too, with `tenant_isolation`. The function that ends the requests of one person in every shop finds them through a policy that only reads, and then sets one shop after the other. An update without a shop would change nothing and raise no error.
+- The tables of the requests and of the history belong to the shop and have forced row-level security too, with `tenant_isolation`. The function that ends the requests of one person in every shop finds them through a policy that only reads, and then sets one shop after the other. An update without a shop would change nothing and raise no error. Because of that policy the shop that is set does not limit a read of the requests, so every function that reads them names the shop in its condition as well. A test with one staff member and two shops proves it.
 - The functions of till health return the fixed columns of `PlatformTill` and `PlatformFailedOperation`, never the content of an operation.
 - No function returns a cost, a recipe, a PIN verifier, a password hash, a key or a token.
 
 #### What a read writes
 
-- One entry in the log of the console and one in the history of the shop, for each answer of the four reads under support access. They have the same action and the same details.
+- One entry in the log of the console and one in the history of the shop, for each answer of the four reads under support access. They have the same action and the same details, but for `receiptNumber` ("Audit actions").
 - Both are committed before the answer goes out. When one of them cannot be written, the request answers 500 or 503 and shows nothing. An answer that is lost on the way stays in both, and a repeat is an entry of its own.
 - A list request without a `cursor` writes an entry. One with a `cursor` writes an entry only when the caller has none for the same list, with the same outlet and the same days, under this access, so nobody reads a list without an entry by making a cursor. A page that writes none holds only rows that the server received before the newest of those entries, so what came in later needs a new entry.
 - A refused request, an unknown sale or operation, and an `outletId` that the shop does not have write nothing, because the answer holds nothing of the shop.
@@ -747,7 +747,7 @@ Two requests at the same moment:
 
 A failed operation is one that the server put aside: a quarantined operation (`sync.md`, "pushOperations", Quarantine).
 
-A row of `sync_quarantine` holds the whole operation as it was sent, and stays until the data of the shop is deleted.
+A row of `sync_quarantine` holds the whole operation as it was sent, and stays until the data of the shop is deleted. An operation with an escaped NUL is there as one JSON string and not as an object, because `jsonb` refuses it (`keep_aside` in `src/api/sync/ingest.rs`), so a reader parses that text first.
 
 What the table does not hold today, and has to before this can be built:
 
@@ -767,6 +767,7 @@ The release that brings support access also changes `docs/runbook.md`:
 
 - "Alerts", `operation quarantined`: today the person on duty reads the whole operation with `psql`, without the consent of the shop and without an entry. The query then leaves out the content, and the content is read under support access.
 - "Rotating secrets", a password of `lumio_operator` that leaked: the step also ends every request and access, as `db/after_restore.sql` does, and checks the `support_access` entries since the leak, so that those shops are told.
+- "Real restore", "After a restore": the look at the operations of tills that were enrolled again leaves out the content too. A new step asks the staff which shops they read since the restore point, and tells those shops, because the entries are gone.
 
 ### Audit actions
 
@@ -795,7 +796,7 @@ The entry shape is `PlatformAuditEntry`. `before` and `after` hold the changed f
 | `support_access.refuse` | `refuseSupportAccess`, by the shop | `staffName` |
 | `support_access.end` | `endSupportAccess`, by the shop | `staffName` |
 | `support_access.list_sales` | `listPlatformSupportSales` | `outletId` and `outletName` (`null` for all), `businessDateFrom`, `businessDateTo` |
-| `support_access.open_sale` | `getPlatformSupportSale` | `saleId`, `receiptNumber`, which is unique for one till only |
+| `support_access.open_sale` | `getPlatformSupportSale` | `saleId`. The history of the shop also has `receiptNumber`, which is unique for one till only. The log of the console leaves it out, because two of them show how much a till sold |
 | `support_access.list_failed_operations` | `listPlatformSupportFailedOperations` | `outletId` and `outletName` (`null` for all) |
 | `support_access.open_failed_operation` | `getPlatformSupportFailedOperation` | `operationId`, `errorCode`, `deviceId`, `deviceName`, `outletId` and `outletName` (`null` when it is not known) |
 | `tenant.deleted` | the job that deletes a lapsed tenant (`billing.md`, "Data retention") | none |
@@ -1114,3 +1115,4 @@ A rollback keeps the schema, so each release must run on the schema of the next 
 
 - The legal view on keeping the log for 3 years (PRD, section 9) is an input of the owner (`../open-questions.md`, "Inputs only the owner has"). The build does not wait for it, the launch does. With support access the log also keeps, for the same 3 years, the name of the person of a shop who allowed, refused or ended an access.
 - A failed operation that no till sends again stays in the list and in `failedOperationCount` for good ("Failed operations"). Proposal: accept that at first, and add a way for staff to mark one as handled when the lists get long.
+- For the console developer: the frame of the activity log shows the receipt number of a sale that support opened. Proposal: it shows that a sale was opened, without the number.
