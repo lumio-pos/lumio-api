@@ -31,7 +31,8 @@ async fn lock(tx: &TenantTx, outlet_id: Uuid) -> Result<(), ApiError> {
 /// have the same instant, the start of their transaction, so the entry is found by the index on
 /// `at` and not by reading the whole log, where every sale writes too. The look for a sale is
 /// ordered by the receipt number for the same reason: it makes PostgreSQL take the index of a device.
-/// It runs only when all 26 were used, because it reads every sale of a till that sold elsewhere.
+/// It asks for a sale in any outlet, because no index has the device and the outlet, and the sales
+/// of a till that sold elsewhere for years would all be read.
 pub(super) async fn next(tx: &TenantTx, outlet_id: Uuid) -> Result<Option<String>, ApiError> {
     tx.query_one_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
@@ -54,8 +55,7 @@ pub(super) async fn next(tx: &TenantTx, outlet_id: Uuid) -> Result<Option<String
          having bool_or(h.in_use) is not true
          order by bool_or((
                       select true from sale s
-                      where (select count(distinct letter) from held) = 26
-                        and s.tenant_id = $1 and s.device_id = h.device_id and s.outlet_id = $2
+                      where s.tenant_id = $1 and s.device_id = h.device_id
                       order by s.receipt_number limit 1
                   )) is true,
                   max(h.at) nulls first, l.letter
