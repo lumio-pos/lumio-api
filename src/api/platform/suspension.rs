@@ -1,6 +1,6 @@
 // Suspending a shop and ending the suspension (`docs/contract/platform.md`). What a suspension means
 // for the shop is in `docs/contract/billing.md`, "Extension and suspension". The functions that this
-// calls are in migrations/20261225000005_suspend_tenant.sql. They write the entry of the log.
+// calls are in migrations/20261225000006_suspend_tenant.sql. They write the entry of the log.
 
 use axum::{Json, extract::Path, response::Response};
 use sea_orm::{ConnectionTrait, DbErr, Statement, Value, prelude::Uuid};
