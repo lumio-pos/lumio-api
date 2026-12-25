@@ -30,6 +30,7 @@ mod outlets;
 mod owner_dashboard;
 mod paging;
 mod password;
+mod places;
 mod platform;
 mod principal;
 mod printers;

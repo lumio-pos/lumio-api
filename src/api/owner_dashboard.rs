@@ -33,7 +33,6 @@ use crate::{
 };
 
 mod hub;
-mod places;
 pub(in crate::api) mod stream;
 
 pub(in crate::api) use self::hub::Hub;

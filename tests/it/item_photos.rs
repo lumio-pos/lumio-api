@@ -486,48 +486,53 @@ fn stalled_upload(owner: &SignedIn, reading: &UnboundedSender<()>) -> Request<Bo
 }
 
 #[tokio::test]
-async fn a_user_with_many_uploads_shuts_nobody_out_and_the_rest_waits_for_a_place() {
+async fn a_user_with_many_uploads_shuts_nobody_out_and_a_place_comes_free() {
     let mut shop = Shop::open().await;
     let manager = shop.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    let third = shop
+        .f
+        .add_staff("rina@warungsiti.example", "Manager", &[])
+        .await;
     let (reading, mut read) = unbounded_channel();
-    let mut held = Vec::new();
-    for _ in 0..2 {
-        let (app, request) = (shop.f.app.clone(), stalled_upload(&shop.owner, &reading));
-        held.push(tokio::spawn(
-            async move { common::send(&app, request).await },
-        ));
+    let mut held = JoinSet::new();
+    let mut hold = |who: &SignedIn| {
+        let (app, request) = (shop.f.app.clone(), stalled_upload(who, &reading));
+        held.spawn(async move { common::send(&app, request).await })
+    };
+    let mut of_owner = Vec::new();
+    for _ in 0..4 {
+        of_owner.push(hold(&shop.owner));
         read.recv().await.unwrap();
     }
-    let mut waiting = JoinSet::new();
-    for _ in 0..8 {
-        let (app, request) = (shop.f.app.clone(), stalled_upload(&shop.owner, &reading));
-        waiting.spawn(async move { common::send(&app, request).await });
+
+    let refused = async |who: &SignedIn| {
+        let request = stalled_upload(who, &reading);
+        let reply =
+            tokio::time::timeout(Duration::from_secs(10), common::send(&shop.f.app, request))
+                .await
+                .expect("a refusal does not read the body");
+        assert_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "E-210019", "_root");
+        assert_eq!(reply.headers[header::RETRY_AFTER], "5");
+    };
+    refused(&shop.owner).await;
+
+    // The others of the shop still have two places, and then the shop has all of its six.
+    for _ in 0..2 {
+        hold(&manager);
+        read.recv().await.unwrap();
     }
+    refused(&third).await;
+    assert!(read.try_recv().is_err(), "a refused upload was read");
 
+    // An upload that ends in the middle gives its place back.
+    of_owner.remove(0).abort();
+    while held.join_next().await.unwrap().is_ok() {}
+    let file = png(64, 64);
     let path = photo_path(201);
-    let other = shop
+    ok(&shop
         .f
-        .put_file(&path, &manager, Some("image/png"), png(64, 64));
-    let reply = tokio::time::timeout(Duration::from_secs(10), other)
-        .await
-        .expect("the uploads of the owner leave places for the manager");
-    ok(&reply);
-    assert!(
-        read.try_recv().is_err(),
-        "a third upload of the owner was read"
-    );
-
-    // The client of one goes away in the middle, and its place goes to one that waits.
-    held.remove(0).abort();
-    tokio::time::timeout(Duration::from_secs(10), read.recv())
-        .await
-        .expect("the place came free")
-        .unwrap();
-    assert!(read.try_recv().is_err());
-
-    waiting.shutdown().await;
-    held.remove(0).abort();
-    ok(&shop.upload(201, "image/png", png(64, 64)).await);
+        .put_file(&path, &third, Some("image/png"), file)
+        .await);
 }
 
 #[tokio::test]

@@ -123,7 +123,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.
 /// - `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.
 /// - `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.
-/// - `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.
+/// - `E-210019`: status 503. The photo storage cannot take the file now, or is not set up, or as many uploads as the service allows are in progress: 8 in all, 6 of one tenant and 4 of one user. Only the last one sends the `Retry-After` header with the whole seconds to wait. Nothing is stored. Retry later.
 /// - `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet where `getStockLevel` asks for it, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.
 /// - `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.
 /// - `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.
@@ -979,6 +979,11 @@ pub(super) fn export_busy(wait: Duration) -> Response {
 // The 503 of an owner dashboard stream that found every place taken.
 pub(super) fn dashboard_streams_full(wait: Duration) -> Response {
     busy(ApiError::DashboardStreamsFull, wait)
+}
+
+// The 503 of a photo upload that found every place taken.
+pub(super) fn photo_uploads_full(wait: Duration) -> Response {
+    busy(ApiError::PhotoStorageUnavailable, wait)
 }
 
 fn busy(error: ApiError, wait: Duration) -> Response {
