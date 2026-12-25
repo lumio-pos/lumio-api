@@ -87,7 +87,7 @@ Decided on 23 December 2026:
 - Net profit is gross profit less the cash records with the reason `expense` and the costs entered in the web back office (LUM-129).
 - Lumio staff get a console of their own for shops, billing and support (LUM-153). Its first slice is built next: the sign-in and the roles of the staff, the list of shops, the invoices and marking one paid. The contract is `docs/contract/platform.md`.
 - The console has a repository of its own, `lumio-console`, and is served at `console.lumiopos.com`. That repository is public, because GitHub Actions is free for public repositories (LUM-153).
-- Every staff member of Lumio signs in to the console with a second factor (LUM-153).
+- Every staff member of Lumio signs in to the console with two factors (LUM-153). A passkey that checks the person counts as both ("Decided on 25 December 2026").
 - Owner is the only built-in role of the console. The Owner makes every other role and picks what it may do. Managing staff and roles stays with the Owner role and cannot be given to another one (LUM-153).
 - Lumio staff see the sales of a shop only after the shop allows it. This binds the Owner of the console too (LUM-153).
 - The log of what Lumio staff do is kept for 3 years (LUM-153).
