@@ -602,9 +602,9 @@ Not built yet (LUM-361):
 - `E-700029`: status 403. The session started more than 10 minutes ago. Sign in again to add a passkey.
 - `E-700030`: status 400, field `credential`, or `passkey` in `completePlatformSetup`. The new passkey cannot be checked: it does not answer the latest challenge, has no user verification, or is registered already.
 - `E-700031`: status 409. The person has 10 passkeys.
-- `E-700032`: status 503. Google did not answer, or answered with an error of its own.
+- `E-700032`: status 503. Google did not answer, or answered with an error that is not about the code.
 
-`E-700001` then also stands for a wrong email code, a passkey that is unknown or not right, and a Google account that belongs to nobody of the staff.
+`E-700001` then also stands for a wrong email code, a passkey that is unknown or not right, and a Google sign-in that is refused ("Google").
 
 ### Settled by the session on 23 December 2026
 
@@ -674,7 +674,7 @@ What stays from 23 December 2026: no sign-up, the set-up link as invitation and 
 - **Not fixed by an attacker.** Every first step that succeeds makes a new token, whatever cookie the request carried, and so does the session. `__Host-` keeps other hosts of the domain from setting the cookie. The origin check refuses a start or a confirm that another site sends.
 - **Not carried to another person.** The row names the person from the first step on. `completePlatformSignIn` takes no email and no id, and checks the code of that person only.
 - A new set-up link, `owner-link`, `deletePlatformStaff` and a restore delete the pending sign-ins of the person.
-- A browser has one pending sign-in. A new first step in another tab replaces it, and the older tab gets `E-700026`.
+- A browser has one pending sign-in. All tabs share its cookie, so after a new first step in another tab the older tab goes on with the newer sign-in: its code is checked for the person of the newer one. Only a Google answer for the older one gets `E-700026`, because its `state` does not fit.
 - `startPlatformPasskeySignIn` replaces nothing. When the cookie names a pending sign-in that is live, the challenge goes into that row, and the first step, its end and the cookie stay. Otherwise it makes a new row and cookie. So after a passkey dialog that was cancelled or failed, the code of the authenticator app still works.
 
 ### Operations
@@ -695,7 +695,7 @@ The rules of "Operations" above hold, with these differences. There is no CSRF t
 | `startPlatformGoogleSignIn` | `POST /platform/auth/sign-in/google/start` | none | no body | `PlatformGoogleRequest` and the cookie `platformSignIn` | 3 |
 | `confirmPlatformGoogleSignIn` | `POST /platform/auth/sign-in/google` | `platformSignIn` | `PlatformGoogleSignInConfirm` | `PlatformSignInStep` and a new cookie `platformSignIn` | 3 |
 
-Each answers 200, and `createPlatformPasskey` 201, or 200 on a repeat of the same `id` and body. An operation that answers with a `PlatformSession` also clears the cookie `platformSignIn`.
+Each answers 200, and `createPlatformPasskey` 201, or 200 on a repeat of the same `id` and body. The operations that start a session also clear the cookie `platformSignIn`: `completePlatformSignIn`, `completePlatformPasskeySignIn`, `completePlatformSetup` and, until part 4, `createPlatformSession`.
 
 Errors, besides the shared ones:
 
@@ -708,7 +708,7 @@ Errors, besides the shared ones:
 | `completePlatformPasskeySignIn` | 401 `E-700026`. 401 `E-700001` |
 | `listPlatformPasskeys` | none |
 | `startPlatformPasskeyCreation` | 403 `E-700029`. 409 `E-700031` |
-| `createPlatformPasskey`, in the order of the checks | 409 `id_conflict`. 403 `E-700029`. 409 `E-700031`. 400 `E-700030` `credential` |
+| `createPlatformPasskey`, in the order of the checks | 409 `id_conflict`. 409 `E-700031`. 400 `E-700030` `credential` |
 | `deletePlatformPasskey` | 404 `E-700028`. 409 `E-700027` |
 | `startPlatformGoogleSignIn` | 404 `E-100002` while Google is not set up on the server |
 | `confirmPlatformGoogleSignIn` | 404 `E-100002` while Google is not set up on the server. 401 `E-700026`. 401 `E-700001`. 503 `E-700032` |
@@ -771,10 +771,10 @@ Facts are from [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/), checked on
 - **Discoverable.** `residentKey` is `required`, and the sign-in sends an empty `allowCredentials`. The person types no email, and the answer of `startPlatformPasskeySignIn` says nothing about anybody. The user handle is the `staffId`. The passkey gives the person, and the handle must agree with it.
 - **Challenge.** 32 random bytes made by the server, used once. A new start replaces it. For a sign-in it is kept in the pending sign-in and ends with it, for a new passkey with the session and ends after 10 minutes, and for a set-up with the link and ends with it. The browser gets a `timeout` of 5 minutes.
 - **Attestation** is `none`. The API does not judge the make of a device.
-- **Signature counter.** The API stores it. When the stored or the new value is not zero and the new one is not higher, the sign-in is refused with `E-700001`, an entry with the factor `passkey` is written and an `ERROR` line raises an alert, because a copy of the key may exist. Many passkeys always send zero, and for them the counter says nothing. The person signs in another way and removes the passkey.
+- **Signature counter.** The API stores it. When the stored or the new value is not zero and the new one is not higher, a copy of the key may exist, and it may be the one that is ahead. So the API refuses the sign-in with `E-700001`, and in one transaction deletes the passkey, ends every session of the person and writes the entry with the factor `passkey`. An `ERROR` line raises an alert. When it was the only factor, the person has no access and needs a new set-up link, and the only Owner needs `owner-link`. Many passkeys always send zero, and for them the counter says nothing.
 - **Several.** A person has at most 10, and the console advises two on different devices. Each has a name that the person types when they make it. There is no rename: the person removes it and makes another. The options list the passkeys that exist, so one device is not registered twice.
-- **Repeats.** `createPlatformPasskey` looks the `id` up first. The same person and body answer 200 with the stored passkey, anything else is `id_conflict`, and only an unknown `id` goes on to the 10 minutes, the limit of 10 and the credential.
-- **Adding** needs a session that started at most 10 minutes ago, else `E-700029`, and the console asks the person to sign in again. Otherwise somebody at an unattended computer could add a passkey of their own to the account and keep it. The rule does no more than that: at the computer of an Owner the same person can still use every right of the Owner, such as inviting somebody.
+- **Repeats.** `createPlatformPasskey` looks the `id` up first. The same person and body answer 200 with the stored passkey, anything else is `id_conflict`, and only an unknown `id` goes on to the limit of 10 and the credential.
+- **Adding** needs a session that started at most 10 minutes ago, else `E-700029`, and the console asks the person to sign in again. Otherwise somebody at an unattended computer could add a passkey of their own to the account and keep it. Only `startPlatformPasskeyCreation` checks this. Its challenge carries the proof to `createPlatformPasskey`, which answers `E-700030` when no challenge is live. The rule only stops that new passkey: at the computer of an Owner the same person can still use every right of the Owner, such as inviting somebody.
 - **Removing** has no such limit, because it only takes access away. It ends every other session of the person, because the lost device may hold one. It works under the lock of the staff row, so two removals at a time cannot take the last two factors. The person removes only their own. For a colleague an Owner sends a set-up link or removes the account.
 - **The last factor.** `deletePlatformPasskey` answers `E-700027` when the person has no authenticator app and no other passkey. Nothing removes an authenticator app but a new set-up link. A person who set up a passkey only and wants an authenticator app gets a new link too.
 
@@ -790,7 +790,8 @@ Facts are from [Google, OpenID Connect](https://developers.google.com/identity/o
 - **The first use.** With no account bound, `email_verified` must be true, and `email`, in lowercase, must be the address of a person with access and no bound account. Google must also be the authority for the address: it ends with `@gmail.com`, or `hd` is there. For any other address Google says that the owner may have changed since.
 - **Binding.** The first complete sign-in that began with Google binds the `sub` of the account to the person, in the same transaction. The second step has then proved that both belong to one person. A sign-in that stops after the first step binds nothing. When the second step is a passkey of somebody else, nothing is bound.
 - **After that** only the `sub` counts. An address that changes at Google changes nothing here, not even the address in the console, where the email codes go. Another Google account with the same address is refused with `E-700001`. A `sub` belongs to one person at most. A new set-up link ends the binding, and that is the way to use another account.
-- **No answer.** The call to Google runs with no transaction and no lock open. When Google does not answer within 5 seconds or answers an error that is not about the code, the answer is `E-700032`, and the person starts again or uses another way.
+- **No answer.** The call to Google runs with no transaction and no lock open. `E-700032` is for no answer within 5 seconds, a 5xx, and every error of Google but `invalid_grant`. Such an error, for example `invalid_client`, is about our settings and also writes an `ERROR` line. The person starts again or uses another way.
+- **Refused.** `E-700001` is for a code that Google refuses (`invalid_grant`), for every check of the ID token that fails, and for an account that the rules of the first use or of the binding do not let in.
 - **Settings.** `LUMIO_CONSOLE_GOOGLE_CLIENT_ID` and `LUMIO_CONSOLE_GOOGLE_CLIENT_SECRET` in `api.env`, both or none. The secret is never logged. The redirect address comes from `LUMIO_CONSOLE_ORIGIN` and is registered at Google exactly. Without the two settings only the two Google operations are off. The console shows the button from the release on that follows the settings.
 
 ### Apple
@@ -822,14 +823,14 @@ Not in this draft. Its part starts with a contract of its own, because two facts
 | `staff.sign_in` | also `completePlatformSignIn` and `completePlatformPasskeySignIn` | `clientAddress`, `factor` (`totp`, `recovery_code` or `passkey`), and new: `firstStep` (`password`, `email` or `google`). With a passkey it is `email` or `google` when the pending first step is of the same person, else `null` | 1 to 3 |
 | `staff.sign_in_failed`, listed only for the Owner role | also `completePlatformSignIn` for a wrong code, and `completePlatformPasskeySignIn` for the counter | `clientAddress`, `factor` (`code` or `passkey`), `firstStep` as above | 1 to 3 |
 | `staff.set_up` | `completePlatformSetup` | `clientAddress`, and new: `factor` (`totp` or `passkey`). It stands for the sign-in too | 1 |
-| `staff.create_passkey` | `createPlatformPasskey` | `clientAddress`, `passkeyId`, `name` | 2 |
-| `staff.delete_passkey` | `deletePlatformPasskey` | `clientAddress`, `passkeyId`, `name` | 2 |
+| `staff.create_passkey` | `createPlatformPasskey` | `clientAddress`, `passkeyId` | 2 |
+| `staff.delete_passkey` | `deletePlatformPasskey` | `clientAddress`, `passkeyId` | 2 |
 | `staff.link_google` | the sign-in that binds the account | `clientAddress` | 3 |
 
 - A request for an email code, a wrong email code, an unknown passkey and a refused Google account write no entry. Anybody can cause them, and none of them says that somebody holds a factor of a person. A wrong code while the account is locked writes none, as today.
-- An entry `staff.sign_in_failed` of `completePlatformSignIn` means that somebody had a right first step. One with the factor `passkey` means a counter that did not rise. Until part 4, those of `createPlatformSession` mean what they mean today.
-- Part 1 rewrites the answer to the lock alert in `docs/runbook.md`, "Alerts", which today is a new set-up link. The right first step can mean that a stranger reads the mailbox, and the link would hand them the account. So: reach the person another way than by email, and let them secure the mailbox (or the Google account) first. When that cannot be done at once, remove the account, which ends every access. A link goes only to a mailbox that is safe.
-- An Owner sees of a colleague which kinds of factor exist (`hasAuthenticator`, `passkeyCount`, `hasGoogle`). The names of the passkeys, the address of the Google account and the time of the last sign-in are not there. Nobody but an Owner sees any of it.
+- An entry `staff.sign_in_failed` of `completePlatformSignIn` means that somebody had a right first step. One with the factor `passkey` means a counter that did not rise, and that the passkey was deleted. Until part 4, those of `createPlatformSession` mean what they mean today.
+- Part 1 rewrites the answer to the lock alert in `docs/runbook.md`, "Alerts", which today is a new set-up link. The right first step can mean that a stranger reads the mailbox, and the link would hand them the account. So: reach the person another way than by email, and let them secure the mailbox (or the Google account) first. When that cannot be done at once, remove the account, which ends every access. A link goes only to a mailbox that is safe. The only Owner can be neither removed nor sent a link (`E-700005`). For that person it is `lumio-admin owner-link`, which sends nothing to the mailbox.
+- In `PlatformStaff` an Owner sees of a colleague which kinds of factor exist (`hasAuthenticator`, `passkeyCount`, `hasGoogle`). The names of the passkeys, the address of the Google account and the time of the last sign-in are not there. A role that may read the log sees there which factor somebody used, as today, and when a passkey or a Google account came or went, but never the name of a passkey.
 - `db/after_restore.sql` ends all of it: passkeys, bound Google accounts, email codes and pending sign-ins, besides what it ends today. A restored database can hold a passkey that its owner removed because the device was lost. It also works on a database from before these tables.
 - `LUMIO_CONSOLE_KEY` protects the authenticator apps, the recovery codes and the email codes. A new key does not end a passkey or a bound Google account. The part that builds passkeys corrects the row of the key in `docs/runbook.md`, "Rotating secrets".
 
@@ -850,10 +851,10 @@ The people who have access today keep the authenticator app and the recovery cod
 
 A rollback keeps the schema, so each release must run on the schema of the next one ("Rollback" in `docs/runbook.md`):
 
-- Part 1 lets a person have an authenticator app without a password. A password without the app stays impossible, because the release before reads both together. That release does not let in a person without a password and shows them without access. The people of today still sign in there.
+- Part 1 lets a person have an authenticator app without a password. A password without the app stays impossible until part 4, because the release before reads both together. That release does not let in a person without a password and shows them without access. The people of today still sign in there.
 - Part 2 lets a person have a passkey only. The release before shows such a person without access.
 - A release that does not know passkeys must still end them with a new set-up link. So the database itself deletes the passkeys, the bound Google account, the email codes and the pending sign-ins when a set-up link is made. After a rollback, a restore uses the `after_restore.sql` of the newer release.
-- The password column is dropped in the release after part 4, not in part 4. The release before part 4 still reads the column, and the release of part 4 does not name it any more, not even in `after_restore.sql` and `owner-link`.
+- The password column is dropped in the release after part 4, not in part 4. The release before part 4 still reads the column. In the release of part 4 no code reads or writes it. Part 4 also drops the check that forbids a password without the app, and until the column is dropped the database clears the password when a set-up link is made. `after_restore.sql` clears the password as long as the column exists, because a restored database can be from before part 4 and still have the check.
 
 ## Open questions
 
