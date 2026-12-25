@@ -13383,7 +13383,7 @@
           "outlets"
         ],
         "summary": "Change an outlet",
-        "description": "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so a business date around the change can be shorter or longer than 24 hours. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. A cashier device calls it for its staff member, in its own outlet only, and `timeZone`, `businessDayCutoff` or `legalEntityId` in its body is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
+        "description": "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so a business date around the change can be shorter or longer than 24 hours. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A new `receiptPrefix` reaches the tills of the outlet at their next pull. The receipts that exist keep their number, and the counter of a till goes on. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. A cashier device calls it for its staff member, in its own outlet only, and `timeZone`, `businessDayCutoff` or `legalEntityId` in its body is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
         "operationId": "updateOutlet",
         "parameters": [
           {
@@ -39405,6 +39405,7 @@
           "name",
           "address",
           "phone",
+          "receiptPrefix",
           "timeZone",
           "businessDayCutoff",
           "businessDayEffectiveFrom",
@@ -39557,6 +39558,19 @@
                 }
               ]
             ]
+          },
+          "receiptPrefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The front part of the receipt numbers: the till writes `<receiptPrefix>-<deviceLetter>-<counter>`, such as `FUTURA-A-000001`. Null means the till makes the front part itself. After a change the counter goes on.",
+            "examples": [
+              "FUTURA"
+            ],
+            "maxLength": 12,
+            "minLength": 1,
+            "pattern": "^[A-Z0-9]+([-/.][A-Z0-9]+)*$"
           },
           "tenders": {
             "type": "array",
@@ -46207,6 +46221,7 @@
           "name",
           "address",
           "phone",
+          "receiptPrefix",
           "legalEntityId",
           "timeZone",
           "businessDayCutoff",
@@ -46312,6 +46327,19 @@
             ],
             "maxLength": 32,
             "minLength": 1
+          },
+          "receiptPrefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The front part of the receipt numbers of the outlet, as in `FUTURA-A-000001`. Not unique. Null means the till makes it.",
+            "examples": [
+              "FUTURA"
+            ],
+            "maxLength": 12,
+            "minLength": 1,
+            "pattern": "^[A-Z0-9]+([-/.][A-Z0-9]+)*$"
           },
           "timeZone": {
             "type": "string",
@@ -46610,6 +46638,7 @@
                 "name": "Kedai Pusat",
                 "address": "Jl. Pahlawan No. 12, Samarinda",
                 "phone": "0541 123456",
+                "receiptPrefix": "FUTURA",
                 "legalEntityId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca2",
                 "timeZone": "Asia/Makassar",
                 "businessDayCutoff": "04:00",
@@ -46821,6 +46850,7 @@
                   "name": "Kedai Pusat",
                   "address": "Jl. Pahlawan No. 12, Samarinda",
                   "phone": "0541 123456",
+                  "receiptPrefix": "FUTURA",
                   "legalEntityId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca2",
                   "timeZone": "Asia/Makassar",
                   "businessDayCutoff": "04:00",
@@ -46932,6 +46962,19 @@
             ],
             "maxLength": 32,
             "minLength": 1
+          },
+          "receiptPrefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "New front part of the receipt numbers: 1 to 12 letters `A` to `Z` and digits, with single `-`, `/` or `.` between them. Small letters are stored as capitals. Null clears it.",
+            "examples": [
+              "FUTURA"
+            ],
+            "maxLength": 12,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9]+([-/.][A-Za-z0-9]+)*$"
           },
           "timeZone": {
             "type": "string",
