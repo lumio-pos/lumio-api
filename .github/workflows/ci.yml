@@ -81,7 +81,8 @@ jobs:
         run: |
           sudo install -D -m 755 /dev/null /opt/lumio/current/bin/lumio-api
           sudo install -D -m 755 deploy/bin/* -t /opt/lumio/deploy/bin/
-          systemd-analyze verify --man=no --recursive-errors=no deploy/systemd/*.service deploy/systemd/*.timer
+          sudo install -D -m 644 deploy/systemd/apt-daily-upgrade.timer.d/lumio.conf -t /etc/systemd/system/apt-daily-upgrade.timer.d
+          systemd-analyze verify --man=no --recursive-errors=no deploy/systemd/*.service deploy/systemd/*.timer apt-daily-upgrade.timer
       # The Caddyfile names its certificate files under /etc/caddy, where the VM has the Cloudflare
       # Origin CA certificate and the CA of the origin pull certificate. These are made-up stand-ins,
       # with two client CAs so that a client certificate of the wrong CA can be tried.
