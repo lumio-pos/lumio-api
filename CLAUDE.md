@@ -103,6 +103,10 @@ Decided on 24 December 2026:
 - The desktop cashier records stock and changes products, staff and settings, by the role of the person who is signed in (LUM-288). Settled by the session (LUM-294): a till proves the person with a signature of its key, the person works only in the outlet of the till there, and nobody manages roles on a till.
 - Two shops start on 1 January 2027 with the desktop cashier, a coffee shop and a retail shop (LUM-290).
 
+Decided on 25 December 2026:
+
+- The console of Lumio staff has no password (LUM-361, not built yet). A passkey alone is a complete sign-in. A code by email, Google and Apple are first steps that always need a second one, an authenticator app or a passkey. Apple comes last. This changes the sign-in of 23 December. The contract is `docs/contract/platform.md`, "Sign-in without a password".
+
 ## Not decided
 
 Open points are in `docs/open-questions.md`. Until that file exists, treat every point not listed under Fixed as open and ask the owner. Build nothing on an owner question there until it is answered, except where "Decided on 19 December 2026" says otherwise. A team choice with a working default there gives the default for the build. A team choice without one waits until the team agrees one.

@@ -1,13 +1,13 @@
 # Platform console contract draft
 
-Slice 1 of the platform console, for the staff of Lumio, and from slice 2 extending and suspending a shop. Built: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, the end of all access after a restore, the host of the console, and the operations `createPlatformSession`, `getPlatformSession`, `deletePlatformSession`, `startPlatformSetup`, `completePlatformSetup`, `listPlatformTenants`, `getPlatformTenant`, `listPlatformInvoices`, `getPlatformInvoice`, `markPlatformInvoicePaid`, `listPlatformStaff`, `createPlatformStaff`, `updatePlatformStaff`, `deletePlatformStaff`, `createPlatformSetupLink`, `listPlatformRoles`, `createPlatformRole`, `updatePlatformRole`, `deletePlatformRole`, `listPlatformAuditEntries` and `listPlatformAuditActors`, with the emails that hold a set-up link. Not built yet (LUM-357): `extendPlatformTenant`, `suspendPlatformTenant`, `unsuspendPlatformTenant` and everything below that names an extension or a suspension, with the codes `E-700019` to `E-700025` and the filter `state` of `listPlatformTenants`. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console". Error codes use block `70`.
+Slice 1 of the platform console, for the staff of Lumio, and from slice 2 extending and suspending a shop. Built: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, the end of all access after a restore, the host of the console, and the operations `createPlatformSession`, `getPlatformSession`, `deletePlatformSession`, `startPlatformSetup`, `completePlatformSetup`, `listPlatformTenants`, `getPlatformTenant`, `listPlatformInvoices`, `getPlatformInvoice`, `markPlatformInvoicePaid`, `listPlatformStaff`, `createPlatformStaff`, `updatePlatformStaff`, `deletePlatformStaff`, `createPlatformSetupLink`, `listPlatformRoles`, `createPlatformRole`, `updatePlatformRole`, `deletePlatformRole`, `listPlatformAuditEntries` and `listPlatformAuditActors`, with the emails that hold a set-up link. Not built yet (LUM-357): `extendPlatformTenant`, `suspendPlatformTenant`, `unsuspendPlatformTenant` and everything below that names an extension or a suspension, with the codes `E-700019` to `E-700025` and the filter `state` of `listPlatformTenants`. Not built yet either (LUM-361): the sign-in without a password, which has a section of its own, with the codes `E-700026` to `E-700032`. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console". Error codes use block `70`.
 
 ## Scope
 
 - Lumio staff sign in to the console at `console.lumiopos.com`, manage staff and roles, find a shop, see invoices, mark an invoice paid and read the log of what staff did. Basis: owner decision of 23 December 2026.
 - The PRD says shop where this API says `tenant`. "Staff" in this file is the staff of Lumio, never the staff of a tenant (`staff.md`). "Owner" is the built-in role of the console, never the Owner role of a tenant (`roles.md`).
 - Staff accounts are separate from tenant accounts, and there is no sign-up. One email may have both, and nothing of one works in the other. Basis: owner decision of 23 December 2026.
-- Every staff member signs in with a password and a second factor, whatever the role. Basis: owner decision of 23 December 2026. The second factor is a 6-digit code from an authenticator app, with recovery codes. Basis: team choice in the PRD, section 13, question 8.
+- Every staff member signs in with a password and a second factor, whatever the role. Basis: owner decision of 23 December 2026. The second factor is a 6-digit code from an authenticator app, with recovery codes. Basis: team choice in the PRD, section 13, question 8. The owner replaced the password on 25 December 2026 ("Sign-in without a password", not built yet).
 - Owner is the only built-in role, and several people can have it. The Owner creates every other role and picks its permissions. Basis: owner decision of 23 December 2026. Each staff member has exactly one role. Basis: proposal of the PRD, section 7.
 - Managing staff and roles belongs to the Owner role and is not in the permission list, so no role can be given it. Basis: owner decision of 23 December 2026. Suspending a shop, ending a suspension and extending a shop beyond the limit of a role are Owner only as well.
 - No response holds a sales figure. Basis: owner decision of 23 December 2026.
@@ -594,6 +594,18 @@ An entry goes 3 years after its `at`, by an hourly job. No other way to delete o
 - `E-700024`: status 409. The shop is not suspended, or its suspension is not the one that was sent.
 - `E-700025`: status 409, field `days`. The grace period would end too late for the shop to pay its invoice.
 
+Not built yet (LUM-361):
+
+- `E-700026`: status 401. No sign-in is under way in this browser: it was never started, was finished or replaced, is past its 10 minutes, has no first step yet, or is not the one that the answer of Google belongs to.
+- `E-700027`: status 409. The passkey is the only way in that the person has.
+- `E-700028`: status 404. The signed-in person has no such passkey.
+- `E-700029`: status 403. The sign-in is more than 10 minutes ago. Sign in again to add a passkey.
+- `E-700030`: status 400, field `credential`, or `passkey` in `completePlatformSetup`. The new passkey cannot be checked: it does not answer the latest challenge, has no user verification, or is registered already.
+- `E-700031`: status 409. The person has 10 passkeys.
+- `E-700032`: status 503. Google did not answer, or answered with an error of its own.
+
+`E-700001` then also stands for a wrong email code, a passkey that is unknown or not right, and a Google account that belongs to nobody of the staff.
+
 ### Settled by the session on 23 December 2026
 
 The points below are the session's choices, so the owner can overturn them.
@@ -625,6 +637,222 @@ The points below come from the build of the staff operations. They are the sessi
 - `staff.update` and `role.update` log the old name in `name`. A new name is in `after`.
 - A set-up link over the 30 an hour is refused with 429 and not dropped in silence as other emails are: the caller is an Owner who sees every email address, and a dropped link would have ended an access for nothing.
 - The `id` of a removed staff member stays used, because the log knows a person by it.
+
+## Sign-in without a password (LUM-361, not built yet)
+
+Nothing in this section is built. Until a part of it is built, the sections above say what the API does. The pull request that builds a part moves its rules there.
+
+Decided by the owner on 25 December 2026:
+
+- The console has no password and no "forgot password" line.
+- A passkey alone is a complete sign-in, with no authenticator app.
+- A code by email, Google and Apple are allowed as the first step. Each of them always needs a second step: an authenticator app or a passkey.
+- Apple comes later. The order is left to the session: the email code with the authenticator app, then the passkey, then Google, then Apple.
+
+What stays from 23 December 2026: no sign-up, the set-up link as invitation and as the way back, the recovery codes, `lumio-admin owner-link`, the session of 8 hours, the CSRF rule, the log, and the end of all access after a restore. Everything else in this section is settled by the session on 25 December 2026 (LUM-361), so the owner can overturn it.
+
+### The ways in
+
+| First step | Second step | Part |
+|---|---|---|
+| Passkey | none | 2 |
+| Email code | code of the authenticator app, or a recovery code | 1 |
+| Email code | passkey | 2 |
+| Google | code of the authenticator app, a recovery code, or a passkey | 3 |
+| Set-up link | the factor that the link sets up | 1 |
+
+- A passkey as the second step is the same call as a passkey alone. It is a complete sign-in, and the session belongs to the person of the passkey, whoever took the first step. A first step of the same person goes into the log as `firstStep`, and one with Google is bound ("Google").
+- A person "has access" when they have an authenticator app, a passkey or both. `hasAccess` and `E-700005` use this rule from part 1 on, and no longer the password.
+- A recovery code stands in for the second step only, so it needs an email code or Google before it. The console always shows the code field in the second step, also when `hasAuthenticator` is false, because everybody can have recovery codes.
+
+### The state between the two steps
+
+- The API keeps it in one row of the database, the pending sign-in, and the browser holds only the cookie `__Host-lumio_console_sign_in` (scheme `platformSignIn`): an opaque token of 64 lowercase hex characters, `Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Strict`. The row holds the hash of the token, who proved the first step and how, and the secrets of a passkey or Google step that is under way.
+- It ends 10 minutes after it was made. Nothing extends it. An hourly job deletes the rows that ended.
+- It is no session. No operation outside the sign-in reads the cookie, and a pending sign-in is worth only the missing second step.
+- **Not reused.** A complete sign-in deletes the row in the transaction that starts the session, under the lock of the staff row. Of two requests with one cookie the later one finds nothing. A challenge and a Google answer are taken out of the row before they are checked, so each is tried once.
+- **Not fixed by an attacker.** Every first step that succeeds makes a new token, whatever cookie the request carried, and so does the session. `__Host-` keeps other hosts of the domain from setting the cookie. The origin check refuses a start or a confirm that another site sends.
+- **Not carried to another person.** The row names the person from the first step on. `completePlatformSignIn` takes no email and no id, and checks the code of that person only.
+- A new set-up link, `owner-link`, `deletePlatformStaff` and a restore delete the pending sign-ins of the person.
+- A browser has one pending sign-in. A new first step in another tab replaces it, and the older tab gets `E-700026`.
+- `startPlatformPasskeySignIn` replaces nothing. When the cookie names a pending sign-in that is live, the challenge goes into that row, and the first step, its end and the cookie stay. Otherwise it makes a new row and cookie. So after a passkey dialog that was cancelled or failed, the code of the authenticator app still works.
+
+### Operations
+
+The rules of "Operations" above hold, with these differences. The origin check covers every operation here. There is no CSRF token before there is a session. The origin check and `SameSite=Strict` do its work.
+
+| Operation | Method and path | Security | Request | Result | Part |
+|---|---|---|---|---|---|
+| `startPlatformEmailSignIn` | `POST /platform/auth/sign-in/email/start` | none | `PlatformEmailSignInStart` | none | 1 |
+| `confirmPlatformEmailSignIn` | `POST /platform/auth/sign-in/email` | none | `PlatformEmailSignInConfirm` | `PlatformSignInStep` and the cookie `platformSignIn` | 1 |
+| `completePlatformSignIn` | `POST /platform/auth/sign-in/second-step` | `platformSignIn` | `PlatformSignInComplete` | `PlatformSession` and its cookie | 1 |
+| `startPlatformPasskeySignIn` | `POST /platform/auth/sign-in/passkey/start` | none | no body | `PlatformPasskeyRequest`, and the cookie `platformSignIn` when none is live | 2 |
+| `completePlatformPasskeySignIn` | `POST /platform/auth/sign-in/passkey` | `platformSignIn` | `PlatformPasskeySignIn` | `PlatformSession` and its cookie | 2 |
+| `listPlatformPasskeys` | `GET /platform/auth/passkeys` | `platformSession` | query `page`, `pageSize` | array of `PlatformPasskey`, offset paging, oldest first | 2 |
+| `startPlatformPasskeyCreation` | `POST /platform/auth/passkeys/start` | `platformSession` and `csrf` | no body | `PlatformPasskeyCreation` | 2 |
+| `createPlatformPasskey` | `POST /platform/auth/passkeys` | `platformSession` and `csrf` | `PlatformPasskeyCreate` | `PlatformPasskey` | 2 |
+| `deletePlatformPasskey` | `DELETE /platform/auth/passkeys/{passkeyId}` | `platformSession` and `csrf` | no body | none | 2 |
+| `startPlatformGoogleSignIn` | `POST /platform/auth/sign-in/google/start` | none | no body | `PlatformGoogleRequest` and the cookie `platformSignIn` | 3 |
+| `confirmPlatformGoogleSignIn` | `POST /platform/auth/sign-in/google` | `platformSignIn` | `PlatformGoogleSignInConfirm` | `PlatformSignInStep` and a new cookie `platformSignIn` | 3 |
+
+Each answers 200, and `createPlatformPasskey` 201, or 200 on a repeat of the same `id` and body. An operation that answers with a `PlatformSession` also clears the cookie `platformSignIn`.
+
+Errors, besides the shared ones:
+
+| Operation | Errors |
+|---|---|
+| `startPlatformEmailSignIn` | none. An address that is not valid gets the same 200. |
+| `confirmPlatformEmailSignIn` | 401 `E-700001` |
+| `completePlatformSignIn` | 401 `E-700026`. 401 `E-700001` |
+| `startPlatformPasskeySignIn` | none |
+| `completePlatformPasskeySignIn` | 401 `E-700026`. 401 `E-700001` |
+| `listPlatformPasskeys` | none |
+| `startPlatformPasskeyCreation` | 403 `E-700029`. 409 `E-700031` |
+| `createPlatformPasskey`, in the order of the checks | 409 `id_conflict`. 403 `E-700029`. 409 `E-700031`. 400 `E-700030` `credential` |
+| `deletePlatformPasskey` | 404 `E-700028`. 409 `E-700027` |
+| `startPlatformGoogleSignIn` | 404 `E-100002` while Google is not set up on the server |
+| `confirmPlatformGoogleSignIn` | 404 `E-100002` while Google is not set up on the server. 401 `E-700026`. 401 `E-700001`. 503 `E-700032` |
+
+`E-700026` sends the console back to its first page. `E-700001` lets the person try again where they are. A passkey then needs a new `startPlatformPasskeySignIn`, and Google a new start, because the challenge and the Google answer are used up. `completePlatformSignIn` answers `E-700026` too while the pending sign-in has no first step. `completePlatformPasskeySignIn` without an open challenge answers `E-700001` while the pending sign-in is live, so the first step is not lost.
+
+### Bodies and results
+
+| Schema | Fields |
+|---|---|
+| `PlatformEmailSignInStart` | `email` (string, required, any letter case) |
+| `PlatformEmailSignInConfirm` | `email` (string, required). `code` (string, required): the code of the email |
+| `PlatformSignInStep` | `hasAuthenticator` (boolean, required) and `hasPasskey` (boolean, required, `false` until part 2): what the person can use as the second step. `expiresAt` (date-time, required): when the pending sign-in ends |
+| `PlatformSignInComplete` | `code` (string, required): the 6-digit code of the authenticator app, or a recovery code |
+| `PlatformPasskeyRequest` | `publicKey` (object, required): `PublicKeyCredentialRequestOptionsJSON` of WebAuthn |
+| `PlatformPasskeySignIn` | `credential` (object, required): `AuthenticationResponseJSON` of WebAuthn |
+| `PlatformPasskeyCreation` | `publicKey` (object, required): `PublicKeyCredentialCreationOptionsJSON` of WebAuthn |
+| `PlatformPasskeyCreate` | `id` (uuid, required, client-made). `name` (string, required, 1 to 60 characters, no blank at either end and no control character). `credential` (object, required): `RegistrationResponseJSON` of WebAuthn |
+| `PlatformPasskey` | `id` (uuid), `name` (string) and `createdAt` (date-time), all required and read-only |
+| `PlatformGoogleRequest` | `authorizationUrl` (string, uri, required): where the console sends the browser |
+| `PlatformGoogleSignInConfirm` | `code` and `state` (strings, required), as Google gave them to the page |
+
+Changes to schemas that exist:
+
+| Schema | Change | Part |
+|---|---|---|
+| `PlatformSetupComplete` | `password` becomes optional. The console of today still sends it, and it is stored as today. | 1 |
+| `PlatformSetup` | New `passkey` (`PlatformPasskeyCreation`, required). | 2 |
+| `PlatformSetupComplete` | New optional `passkey` (`PlatformPasskeyCreate`), and `code` becomes optional. Exactly one of the two is sent, else `invalid_body` on `_root`. `password` goes only with `code`. | 2 |
+| `PlatformStaff` | New `hasAuthenticator` (boolean) and `passkeyCount` (integer, minimum 0), required and read-only. | 2 |
+| `PlatformStaff` | New `hasGoogle` (boolean), required and read-only: a Google account is bound. | 3 |
+| `PlatformSetupComplete`, `PlatformSessionCreate` | `password` goes from the first. The second goes, with `createPlatformSession`. | 4 |
+
+### Email code
+
+- The code has 10 characters. It is read like a recovery code, so letter case, spaces and hyphens do not matter, but shown as `XXX-XXXX-XXX`, so that nobody takes one for the other in the second step. It lives 10 minutes and works once. Only a hash under `LUMIO_CONSOLE_KEY` is stored. The email holds the code and no link.
+- It is not the 6 digits of `auth.md`, and this choice carries the next rules. A code of 6 digits needs a limit on wrong tries, and whoever knows the address of the only Owner could use up the tries within minutes, again and again. A code of 50 random bits cannot be guessed in 10 minutes (assessment), so a wrong one counts nothing and ends nothing.
+- `startPlatformEmailSignIn` always answers the same 200. Somebody with access gets a code by email, unless a code that they have not used is younger than 5 minutes. Then nothing is sent, and the code in the mailbox still works for at least 5 minutes. When that email was lost, a request after the 5 minutes sends another. One person gets at most 30 of these emails in 24 hours. Over that nothing is sent, the answer stays the same 200, and reaching the ceiling writes an `ERROR` line with the `staffId`, which raises an alert. An address of nobody, or of a person who has not finished the set-up, gets no email.
+- So a stranger who knows an address can cause at most 12 emails an hour and 30 a day to it. Below the ceiling the person always has a code that works, because a newer code does not end an older one before its 10 minutes. At the ceiling a stranger has closed the way by email for up to a day, and the ways in are a passkey, Google or `owner-link`. A code that is used ends every other code of the person.
+- These emails are in none of the pools of `auth.md`, because strangers could then use a pool up. The ceiling and the number of staff bound them. They do count towards the quota of the email provider, which the whole service shares, so that quota is checked before part 1 goes live.
+- Nobody learns who works at Lumio. A known and an unknown address run the same statements, neither waits for the disk, and the email goes out after the answer. `confirmPlatformEmailSignIn` answers `E-700001` for a wrong code and for an unknown address alike.
+- A code is not bound to the browser that asked for it. Otherwise every browser needs an email of its own, and the limit on emails could shut a person out again. Whoever has the code still needs the second step.
+
+### Lock and rate limits
+
+- `completePlatformSignIn` is reached only after a right first step. From part 4 on it is the only place where a guess can succeed. Until then `createPlatformSession` is another, with its rules of today and the same count. A wrong code in `completePlatformSignIn` counts towards the lock: five lock the account for 15 minutes, as today. In both, a request with nothing right counts nothing, so a stranger locks nobody out.
+- While the account is locked, `completePlatformSignIn` refuses even a right code with `E-700001`, and the lock is not extended. The first step still works. A passkey signs in during a lock too, because the lock is there against guessing and a signature cannot be guessed. It leaves the lock and the count as they are.
+- A complete sign-in with a code, the end of a lock and a new set-up link start the count again.
+- Somebody who reads the mailbox, or holds the Google account, of a person can lock the authenticator app of that person again and again, and can try 480 codes a day. That hits with a chance of about 0.14 % a day (assessment). Today the same holds for somebody who knows the password.
+- Every operation above whose security is not `platformSession`, together with `createPlatformSession`, `startPlatformSetup` and `completePlatformSetup`, shares one budget of 60 requests in 10 minutes for one client address. It is 20 today, but a sign-in now takes three requests and not one.
+
+### Passkeys
+
+Facts are from [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/), checked on 25 December 2026.
+
+- **Relying party.** The id is the host of `LUMIO_CONSOLE_ORIGIN`, so `console.lumiopos.com` and not `lumiopos.com`: no other site of the domain can ask for these passkeys. The origin must be equal to `LUMIO_CONSOLE_ORIGIN`, and an answer made in a frame of another site is refused. A passkey is bound to this id for good. When the host of the console changes, every passkey is lost.
+- **Local development.** `LUMIO_CONSOLE_ORIGIN=http://localhost:<port>` gives the id `localhost`, the one host that browsers allow without `https`. An IP address such as `127.0.0.1` does not work. A passkey made there works only there.
+- **User verification** is `required` in both ceremonies, and the server refuses an answer without the flag for it. So the device asks for its PIN, fingerprint or face each time, and a found laptop is not enough. This is what makes a passkey two factors in one step.
+- **Discoverable.** `residentKey` is `required`, and the sign-in sends an empty `allowCredentials`. The person types no email, and the answer of `startPlatformPasskeySignIn` says nothing about anybody. The user handle is the `staffId`. The passkey gives the person, and the handle must agree with it.
+- **Challenge.** 32 random bytes made by the server, used once. For a sign-in it is in the pending sign-in, for a new passkey with the session, and for a set-up with the link. A new start replaces it. The first ends with the pending sign-in, the second after 10 minutes, the last with the link. The browser gets a `timeout` of 5 minutes.
+- **Attestation** is `none`. The API does not judge the make of a device.
+- **Signature counter.** The API stores it. When the stored or the new value is not zero and the new one is not higher, the sign-in is refused with `E-700001`, an entry with the factor `passkey` is written and an `ERROR` line raises an alert, because a copy of the key may exist. Many passkeys always send zero, and for them the counter says nothing. The person signs in another way and removes the passkey.
+- **Several.** A person has at most 10, and the console advises two on different devices. Each has a name that the person types when they make it. There is no rename: the person removes it and makes another. The options list the passkeys that exist, so one device is not registered twice.
+- **Repeats.** `createPlatformPasskey` looks the `id` up first. The same person and body answer 200 with the stored passkey, anything else is `id_conflict`, and only an unknown `id` goes on to the 10 minutes, the limit of 10 and the credential.
+- **Adding** needs a sign-in, or a finished set-up, of at most 10 minutes ago, else `E-700029`, and the console asks the person to sign in again. Otherwise somebody at an unattended computer could add a passkey of their own to the account and keep it. The rule does no more than that: at the computer of an Owner the same person can still use every right of the Owner, such as inviting somebody.
+- **Removing** has no such limit, because it only takes access away. It ends every other session of the person, because the lost device may hold one. It works under the lock of the staff row, so two removals at a time cannot take the last two factors. The person removes only their own. For a colleague an Owner sends a set-up link or removes the account.
+- **The last factor.** `deletePlatformPasskey` answers `E-700027` when the person has no authenticator app and no other passkey. Nothing removes an authenticator app but a new set-up link. A person who set up a passkey only and wants an authenticator app gets a new link too.
+
+### Google
+
+Facts are from [Google, OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect), [Google, verify the ID token](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token), [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html) and [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700), checked on 25 December 2026.
+
+- **Flow.** The authorization code flow with a redirect of the whole page. No script of Google runs in the console. `authorizationUrl` asks for the scope `openid email` with `prompt=select_account`.
+- **The way back.** Google sends the browser to `<console origin>/sign-in/google`, a page of the console and not a path of the API. A request that comes from Google is cross-site: the browser leaves out a `SameSite=Strict` cookie, and the origin check refuses it. The page reads `code` and `state`, removes them from its address and calls `confirmPlatformGoogleSignIn`. That call is same-origin, so neither rule needs an exception. When Google sends `error` and no `code`, the page shows it and calls nothing.
+- **State, nonce and PKCE.** `startPlatformGoogleSignIn` makes the three at random and keeps them in the pending sign-in. PKCE uses `S256`. A `state` that is not the one in the row, or a cookie that names no Google start, answers `E-700026`, and no code goes to Google. A `code` that was put in from another browser fails on the verifier and on the nonce.
+- **The code** can be in the log of a proxy, because it is in the address of the page. It is worth nothing there: it works once, and only with the client secret and the verifier.
+- **ID token.** The API gets it straight from `https://oauth2.googleapis.com/token` over TLS and never from the browser. OpenID Connect Core, 3.1.3.7, allows that instead of a check of the signature, so the API fetches no keys. It checks that `iss` is `https://accounts.google.com` or `accounts.google.com`, `aud` is exactly the client id, `azp` is the client id when present, `exp` is not past, and `nonce` is the one of this sign-in. It keeps no token.
+- **The first use.** With no account bound, `email_verified` must be true, and `email`, in lowercase, must be the address of a person with access and no bound account. Google must also be the authority for the address: it ends with `@gmail.com`, or `hd` is there. For any other address Google says that the owner may have changed since.
+- **Binding.** The first complete sign-in that began with Google binds the `sub` of the account to the person, in the same transaction. The second step has then proved that both belong to one person. A sign-in that stops after the first step binds nothing. When the second step is a passkey of somebody else, nothing is bound.
+- **After that** only the `sub` counts. An address that changes at Google changes nothing, and neither does it change the address in the console, where the email codes go. Another Google account with the same address is refused with `E-700001`. A `sub` belongs to one person at most. A new set-up link ends the binding, and that is the way to use another account.
+- **No answer.** When Google does not answer within 5 seconds or answers an error that is not about the code, the answer is `E-700032`, and the person starts again or uses another way.
+- **Settings.** `LUMIO_CONSOLE_GOOGLE_CLIENT_ID` and `LUMIO_CONSOLE_GOOGLE_CLIENT_SECRET` in `api.env`, both or none. The secret is never logged. The redirect address comes from `LUMIO_CONSOLE_ORIGIN` and is registered at Google exactly. Without the two settings only the two Google operations are off. The console shows the button from the release on that follows the settings.
+
+### Apple
+
+Not in this draft. Its part starts with a contract of its own, because two facts do not fit the flow of Google ([Apple, request an authorization](https://developer.apple.com/documentation/signinwithapplerestapi/request-an-authorization-to-the-sign-in-with-apple-server.), checked on 25 December 2026):
+
+- When the email is asked for, Apple answers only with a form that the browser posts from Apple. That is a cross-site POST, which the origin check refuses and a static page cannot read.
+- The return address cannot be `localhost` or an IP address, so it cannot be tried on a computer of a developer.
+
+### Set-up link without a password
+
+- The rules of "Set-up link" stay. The page asks for no password. In part 1 the person sets up an authenticator app. From part 2 on they choose the app or a passkey, and can add passkeys afterwards.
+- `completePlatformSetup` checks the token, then `password` when it is there, then `code` or `passkey`. An `id` in `passkey` that any passkey has is 409 `id_conflict`, before the credential is read, and the link and its challenge stay. There is no 200 for a repeat: the link is used up, so it answers `E-700002` as today. A passkey that cannot be checked is `E-700030` on `passkey`. The link stays, but its challenge is used up, so the page calls `startPlatformSetup` again.
+- Both ways give ten recovery codes.
+- From part 1 on `completePlatformSetup` also starts a session and sets the cookie of `platformSession`. `PlatformSetupResult` stays as it is, and the console calls `getPlatformSession` after it has shown the recovery codes. The link and the new factor are worth as much as an email code and the factor. Without this rule an Owner could not get in with `owner-link` while no email arrives.
+- A new link ends every access: the authenticator app, all passkeys, the bound Google account, the recovery codes, the email codes, the pending sign-ins, the sessions, the count and the lock, and until part 4 the password.
+
+### When email does not arrive
+
+- A passkey needs no email, and neither does Google. The console offers them on its first page and says, after a code was asked for, to look in the spam folder and that the code of the last minutes still works.
+- With an authenticator app alone there is no way in while email is down, because the email code is the first step. So every Owner should have a passkey (from part 2 on), and there should be two Owners.
+- The only Owner always gets back in with `lumio-admin owner-link` on the server. It prints the link, sends no email, and the finished set-up starts a session. This needs SSH to the server and nothing else.
+- Anybody else waits, or uses a passkey or Google. An Owner cannot hand out a link, because it is in no response.
+
+### Log, colleagues and restore
+
+| Action | Written by | `details` | Part |
+|---|---|---|---|
+| `staff.sign_in` | also `completePlatformSignIn` and `completePlatformPasskeySignIn` | `clientAddress`, `factor` (`totp`, `recovery_code` or `passkey`), and new: `firstStep` (`password`, `email` or `google`). With a passkey it is `email` or `google` when the pending first step is of the same person, else `null` | 1 to 3 |
+| `staff.sign_in_failed`, listed only for the Owner role | also `completePlatformSignIn` for a wrong code, and `completePlatformPasskeySignIn` for the counter | `clientAddress`, `factor` (`code` or `passkey`), `firstStep` as above | 1 to 3 |
+| `staff.set_up` | `completePlatformSetup` | `clientAddress`, and new: `factor` (`totp` or `passkey`). It stands for the sign-in too | 1 |
+| `staff.create_passkey` | `createPlatformPasskey` | `clientAddress`, `passkeyId`, `name` | 2 |
+| `staff.delete_passkey` | `deletePlatformPasskey` | `clientAddress`, `passkeyId`, `name` | 2 |
+| `staff.link_google` | the sign-in that binds the account | `clientAddress` | 3 |
+
+- A request for an email code, a wrong email code, an unknown passkey and a refused Google account write no entry. Anybody can cause them, and none of them says that somebody holds a factor of a person. A wrong code while the account is locked writes none, as today.
+- An entry `staff.sign_in_failed` of `completePlatformSignIn` means that somebody had a right first step. One with the factor `passkey` means a counter that did not rise. Until part 4, those of `createPlatformSession` mean what they mean today.
+- Part 1 rewrites the answer to the lock alert in `docs/runbook.md`, "Alerts", which today is a new set-up link. The right first step can mean that a stranger reads the mailbox, and the link would hand them the account. So: reach the person another way than by email, and let them secure the mailbox (or the Google account) first. When that cannot be done at once, remove the account, which ends every access. A link goes only to a mailbox that is safe.
+- An Owner sees of a colleague which kinds of factor exist (`hasAuthenticator`, `passkeyCount`, `hasGoogle`). The names of the passkeys, the address of the Google account and the time of the last sign-in are not there. Nobody but an Owner sees any of it.
+- `db/after_restore.sql` ends all of it: passkeys, bound Google accounts, email codes and pending sign-ins, besides what it ends today. A restored database can hold a passkey that its owner removed because the device was lost. Each new delete is guarded with `to_regclass`, as the file does today, because the restored database can be older than the table.
+- `LUMIO_CONSOLE_KEY` protects the authenticator apps, the recovery codes and the email codes. A new key does not end a passkey or a bound Google account. The part that builds passkeys corrects the row of the key in `docs/runbook.md`, "Rotating secrets".
+
+### What is built in which part
+
+Each part can be released alone, and the console of today works until its new pages are there. The API is released before the console pages that need it.
+
+1. **Email code with the authenticator app.** The three operations of part 1, the set-up without a password that starts a session, the new budget. `createPlatformSession` still takes email, password and code, so the console of today works. The console first shows the new pages beside the page with the password, and drops that page after the check below.
+2. **Passkeys.** The operations of part 2, the choice in the set-up, the factors in `PlatformStaff`.
+3. **Google.** The two operations and two settings.
+4. **The password goes.** `createPlatformSession` and `password` of the set-up are removed, and `E-700001` no longer names a password. It comes with the first release after the check below has passed for everybody and the console has dropped its page, so the way in with a password does not stay open. The console drops that page only when part 2 is released and everybody was asked to add a passkey, because a stranger can close the way by email for a day. The release of part 4 empties every stored password.
+5. **Apple**, after a contract of its own.
+
+The people who have access today keep the authenticator app and the recovery codes, and need no new link. The address of a person who came in with `owner-link` was never proved to get email. So this check comes before the console drops the page with the password:
+
+- Everybody with access signs in once with an email code, while the page with the password is still there. An Owner filters the log by `staff.sign_in` and by person, and looks for a `firstStep` that is `email`. An entry with `null`, `google` or `password`, or from before part 1, does not count.
+- When no email arrives because the address is wrong, the person needs a new account, because an address never changes: an Owner invites the right address and removes the old account. The only Owner runs `owner-link` with the right address first.
+
+A rollback keeps the schema, so each release must run on the schema of the next one ("Rollback" in `docs/runbook.md`):
+
+- Part 1 lets a person have an authenticator app without a password. A password without the app stays impossible, because the release before reads both together. That release does not let in a person without a password and shows them without access. The people of today still sign in there.
+- Part 2 lets a person have a passkey only. The release before shows such a person without access.
+- A release that does not know passkeys must still end them with a new set-up link. So the database itself deletes the passkeys, the bound Google account, the email codes and the pending sign-ins when a set-up link is made. After a rollback, a restore uses the `after_restore.sql` of the newer release.
+- The password column is dropped in the release after part 4, not in part 4. The release before part 4 still reads the column, and the release of part 4 does not name it any more, not even in `after_restore.sql` and `owner-link`.
 
 ## Open questions
 
