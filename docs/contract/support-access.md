@@ -63,7 +63,7 @@ Rules for every operation below:
 - Tag: `support-access`.
 - Subscription: every operation works in every state, `read_only` and a suspension included (`conventions.md`, "Read-only tenant"). A tenant that cannot sell may need support the most, and it must always be able to end an access.
 - A request of another tenant answers 404 `E-190001`, the same as an unknown id.
-- Each of the three writes locks the request, so of two answers at the same moment the first one counts.
+- Each of the three writes locks the request, so of two answers at the same moment the first one counts. After the lock it checks the session, the permission and all outlets again, so a deactivation or a role change that commits first counts (`auth.md`, "Operations").
 - The three writes record their entry in the audit log of the tenant, in the history and in the log of the console, all in the transaction of the write.
 
 ### listSupportAccessRequests

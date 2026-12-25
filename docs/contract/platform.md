@@ -592,7 +592,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: query `cursor`, `limit`, `outletId` (uuid), `businessDateFrom`, `businessDateTo` (dates, both inclusive).
 - Response: 200, `result` is an array of `SaleSummary` (`sales-refunds.md`), cursor paging.
 - Errors, in the order of the checks: 404 `E-700011`. 403 `E-700033`. 400 `E-600001`. 400 `E-600002`.
-- Rules: newest first, by `soldAt` and then `id`. Without `businessDateTo` the last day is the business date of now, in the outlet of the filter or in the outlet that is furthest ahead, or the latest business date of a sale when that is up to 7 days later, because the clock of a till can be ahead. A sale beyond that is found with its own dates. Without `businessDateFrom` the first day is 92 days before the last day, which makes 93 days, the longest range of `reports-owner-app.md` (C56). So every list has a first and a last day, and the entry names both. An `outletId` that the shop does not have gives an empty page.
+- Rules: newest first, by `soldAt` and then `id`. Without `businessDateTo` the last day is the business date of now, in the outlet of the filter or in the outlet that is furthest ahead, or, when that is later, the latest business date of a sale that is at most 7 days after it, because the clock of a till can be ahead. A sale beyond that is found with its own dates. Without `businessDateFrom` the first day is 92 days before the last day, which makes 93 days, the longest range of `reports-owner-app.md` (C56). So every list has a first and a last day, and the entry names both. An `outletId` that the shop does not have gives an empty page.
 - Status: Decided (PRD, story 11). Proposal for the shape (LUM-360).
 
 ### getPlatformSupportSale
@@ -738,7 +738,7 @@ Two requests at the same moment:
 
 - One entry in the log of the console and one in the history of the shop, for each answer of the four reads under support access. They have the same action and the same details, but for `receiptNumber` ("Audit actions").
 - Both are committed before the answer goes out. When one of them cannot be written, the request answers 500 or 503 and shows nothing. An answer that is lost on the way stays in both, and a repeat is an entry of its own.
-- A list request without a `cursor` writes an entry. One with a `cursor` writes an entry only when the caller has none for the same list, with the same outlet and the same days, under this access, so nobody reads a list without an entry by making a cursor. A page that writes none holds only rows that the server received at least a minute before the newest of those entries, so what came in later needs a new entry. The minute is for a push that had begun and was not finished when the entry was written.
+- Every page of a list writes an entry, one with a `cursor` too. A cursor can be made by hand, and a sale changes with each refund, so an entry covers only the answer it was written for.
 - A refused request, an unknown sale or operation, and an `outletId` that the shop does not have write nothing, because the answer holds nothing of the shop.
 - An access that ends without the shop writes nothing. The end is in `expiresAt`, and a removal or a new set-up link has its own entry in the log of the console.
 - The entries of the shop, for its answers and ends, come into the log of the console through a function that takes the shop from the transaction. `lumio_app`, the role of the routes of a shop, gets no right on the log, and it can only read the requests and the history.
@@ -747,7 +747,7 @@ Two requests at the same moment:
 
 A failed operation is one that the server put aside: a quarantined operation (`sync.md`, "pushOperations", Quarantine).
 
-A row of `sync_quarantine` holds the whole operation as it was sent, and stays until the data of the shop is deleted. An operation with an escaped NUL is there as one JSON string and not as an object, because `jsonb` refuses it (`keep_aside` in `src/api/sync/ingest.rs`), so a reader parses that text first.
+A row of `sync_quarantine` holds the whole operation as it was sent, and stays until the data of the shop is deleted. An operation with an escaped NUL is there as one JSON string and not as an object, because `jsonb` refuses it (`keep_aside` in `src/api/sync/ingest.rs`). A cast of that text fails in the database too, so a function never casts it, and the API parses it for `PlatformFailedOperationDetail`.
 
 What the table does not hold today, and has to before this can be built:
 
@@ -768,6 +768,7 @@ The release that brings support access also changes `docs/runbook.md`:
 - "Alerts", `operation quarantined`: today the person on duty reads the whole operation with `psql`, without the consent of the shop and without an entry. The query then leaves out the content, and the content is read under support access.
 - "Rotating secrets", a password of `lumio_operator` that leaked: the step also ends every request and access, as `db/after_restore.sql` does, and checks the `support_access` entries since the leak, so that those shops are told.
 - "Real restore", "After a restore": the look at the operations of tills that were enrolled again leaves out the content too. A new step asks the staff which shops they read since the restore point, and tells those shops, because the entries are gone.
+- "One tenant's data, while production runs": the rows of requests and of the history are not copied back, so an access that the shop ended does not come back and no entry is replaced.
 
 ### Audit actions
 
