@@ -3,12 +3,12 @@
 // calls are in migrations/20261226000003_suspend_tenant.sql. They write the entry of the log.
 
 use axum::{Json, extract::Path, response::Response};
-use sea_orm::{ConnectionTrait, DbErr, Statement, Value, prelude::Uuid};
+use sea_orm::prelude::Uuid;
 use serde::Deserialize;
 use utoipa::ToSchema;
 
 use super::{
-    OwnerWriteRefused,
+    OwnerWriteRefused, REASON_MAX, instant_error, outcome,
     principal::PlatformPrincipal,
     tenants::{PlatformTenantDetailBody, PlatformTenantMissing, read_detail},
 };
@@ -17,7 +17,7 @@ use crate::{
         envelope::Meta,
         error::{
             ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest, NotSignedIn,
-            PayloadTooLarge, database_error, response_type, sqlstate,
+            PayloadTooLarge, database_error, response_type,
         },
         fields::{display_text, not_an_instant, path_uuid},
         json::ApiJson,
@@ -25,8 +25,6 @@ use crate::{
     },
     platform::Console,
 };
-
-pub(super) const REASON_MAX: usize = 200;
 
 /// Request body of `suspendPlatformTenant`.
 #[derive(Deserialize, ToSchema)]
@@ -60,31 +58,6 @@ response_type!(
     ApiError::TenantNotSuspended,
     "The shop is not suspended, or its suspension did not start at `suspendedAt` (`E-700024`). Nothing changed."
 );
-
-/// Runs a function that changes a shop and answers with one word.
-pub(super) async fn outcome(
-    tx: &impl ConnectionTrait,
-    sql: &str,
-    values: impl IntoIterator<Item = Value>,
-) -> Result<String, DbErr> {
-    tx.query_one_raw(Statement::from_sql_and_values(
-        tx.get_database_backend(),
-        sql,
-        values,
-    ))
-    .await?
-    .ok_or_else(|| DbErr::RecordNotFound("outcome".to_owned()))?
-    .try_get("", "outcome")
-}
-
-/// The answer to a failed function that was given an instant of the body.
-pub(super) fn instant_error(error: DbErr, field: &'static str) -> Response {
-    match sqlstate(&error) {
-        // Class 22 is a data exception: a date that does not exist.
-        Some(state) if state.starts_with("22") => not_an_instant(field),
-        _ => database_error(error).into(),
-    }
-}
 
 fn check(outcome: &str) -> Result<(), ApiError> {
     Err(match outcome {

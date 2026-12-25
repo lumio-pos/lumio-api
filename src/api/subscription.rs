@@ -240,8 +240,9 @@ struct ByDates {
 }
 
 // The state is derived, never stored. A boundary instant belongs to the later state, so every
-// range is closed at its start and open at its end. `subscription_state` in the database, which the
-// console filters by, is its twin: change them together.
+// range is closed at its start and open at its end. `subscription_state_by_dates` in the database is
+// its twin: change them together. `subscription_state`, which the console filters by, only lays
+// `suspended` over it.
 fn by_dates(row: &subscription::Model, now: TimeDateTimeWithTimeZone) -> ByDates {
     let paid = match (row.current_period_start, row.current_period_end) {
         (Some(start), Some(end)) if start <= now && now < end => Some((start, end)),

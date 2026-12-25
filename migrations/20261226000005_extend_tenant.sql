@@ -49,16 +49,28 @@ as $$
         subscription_lapsed_at(p_sub, p_now) + interval '168 hours', p_sub.grace_extended_to)
 $$;
 
+-- The end of a billing period that starts at p_start: one month or one year later on the calendar of
+-- WIB, as the invoice job works it out, and not in the session time zone, which could be any.
+create function billing_period_end(p_start timestamptz, p_interval text)
+returns timestamptz
+language sql
+stable
+set search_path = pg_catalog, public, pg_temp
+as $$
+    select ((p_start at time zone 'Asia/Jakarta')
+        + case p_interval when 'yearly' then interval '1 year' else interval '1 month' end)
+        at time zone 'Asia/Jakarta'
+$$;
+
 -- An extended grace has to end before this instant: the end of the period that a monthly payment
--- gives, worked out in WIB as the invoice job does. A payment after it would be refused.
+-- gives. A payment after it would be refused.
 create function subscription_grace_ends_before(p_sub subscription, p_now timestamptz)
 returns timestamptz
 language sql
 stable
 set search_path = pg_catalog, public, pg_temp
 as $$
-    select ((subscription_lapsed_at(p_sub, p_now) at time zone 'Asia/Jakarta')
-        + interval '1 month') at time zone 'Asia/Jakarta'
+    select billing_period_end(subscription_lapsed_at(p_sub, p_now), 'monthly')
 $$;
 
 create function subscription_state_by_dates(p_sub subscription, p_now timestamptz)
@@ -87,6 +99,7 @@ as $$
 $$;
 
 revoke all on function subscription_lapsed_at(subscription, timestamptz) from public;
+revoke all on function billing_period_end(timestamptz, text) from public;
 revoke all on function subscription_grace_ends_before(subscription, timestamptz) from public;
 revoke all on function subscription_state_by_dates(subscription, timestamptz) from public;
 
@@ -373,12 +386,9 @@ begin
     v_start := v_inv.period_start;
     v_end := v_inv.period_end;
     if v_state = 'read_only' then
-        -- A transfer received before the lapse keeps the start the invoice has. The end is worked
-        -- out in WIB, as the job does, and not in the session time zone, which could be any.
+        -- A transfer received before the lapse keeps the start the invoice has.
         v_start := greatest(v_next, v_paid_at);
-        v_end := ((v_start at time zone 'Asia/Jakarta')
-            + case v_inv.billing_interval when 'yearly' then interval '1 year'
-                                          else interval '1 month' end) at time zone 'Asia/Jakarta';
+        v_end := billing_period_end(v_start, v_inv.billing_interval);
     end if;
     -- A transfer dated long before the lapse of a read_only tenant would pay a period that is over,
     -- and the tenant would stay read_only. Staff settle that with the tenant instead.
@@ -502,13 +512,10 @@ begin
     end if;
 
     if v_state = 'trial' then
-        -- The first period starts where the trial ends, so its invoice moves along. The end is worked
-        -- out in WIB, as the job does.
+        -- The first period starts where the trial ends, so its invoice moves along.
         update invoice i
         set period_start = v_new_end, due_at = v_new_end,
-            period_end = ((v_new_end at time zone 'Asia/Jakarta')
-                + case i.billing_interval when 'yearly' then interval '1 year'
-                                          else interval '1 month' end) at time zone 'Asia/Jakarta'
+            period_end = billing_period_end(v_new_end, i.billing_interval)
         where i.tenant_id = p_tenant and i.status = 'open';
         update subscription s set trial_ends_at = v_new_end where s.tenant_id = p_tenant;
     else

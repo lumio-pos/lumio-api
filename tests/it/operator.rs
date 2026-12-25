@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use crate::common::{
     BUSINESS, EMAIL, PLAN_MONTHLY_PER_OUTLET, SignedIn, billing,
     fixture::{Fixture, id, ok},
-    run, sign_up, until_waiting,
+    in_wib, run, sign_up, until_waiting,
 };
 
 const STAFF: &str = "Rina Operator";
@@ -93,13 +93,6 @@ fn time_sql(expression: &str) -> String {
 // Midnight in WIB (UTC+7, no daylight saving) of a date, worked out in UTC.
 fn wib_midnight_sql(date: &str) -> String {
     format!("(timestamp '{date}' - interval '7 hours') at time zone 'UTC'")
-}
-
-// `expression` plus one month, worked out in WIB as the job does.
-fn plus_month_sql(expression: &str) -> String {
-    format!(
-        "(({expression}) at time zone 'Asia/Jakarta' + interval '1 month') at time zone 'Asia/Jakarta'"
-    )
 }
 
 fn request(number: &str, paid_on: &str) -> MarkInvoicePaid {
@@ -259,7 +252,7 @@ impl Shop {
             .run(&format!(
                 "update invoice set period_start = {start}, due_at = {start},
                      period_end = {}",
-                plus_month_sql(start)
+                in_wib(start, "1 month")
             ))
             .await;
         let paid_on: String = self
@@ -370,7 +363,7 @@ async fn paying_while_active_keeps_the_start_and_moves_the_end_by_one_interval()
         .f
         .scalar(&format!(
             "select {} from subscription",
-            time_sql(&plus_month_sql("current_period_end"))
+            time_sql(&in_wib("current_period_end", "1 month"))
         ))
         .await;
     let paid_on = shop.wib_date(-1).await;
@@ -559,7 +552,7 @@ async fn when_the_grace_ends_to_the_instant_the_period_starts_at_the_payment_dat
         start
     );
     assert_eq!(shop.time_of("invoice", "period_start").await, start);
-    assert_eq!(shop.time_text(&plus_month_sql(today)).await, to.unwrap());
+    assert_eq!(shop.time_text(&in_wib(today, "1 month")).await, to.unwrap());
     shop.f.run("rollback").await;
 }
 
@@ -1119,7 +1112,7 @@ async fn a_read_only_payment_dated_before_the_lapse_keeps_the_start_of_the_invoi
         .f
         .scalar(&format!(
             "select {} from subscription",
-            time_sql(&plus_month_sql("trial_ends_at"))
+            time_sql(&in_wib("trial_ends_at", "1 month"))
         ))
         .await;
     assert_eq!(marked.period_start, start);
@@ -1210,7 +1203,7 @@ async fn a_grace_payment_just_after_the_start_keeps_the_lines_the_invoice_was_is
         .run(&format!(
             "update subscription set trial_ends_at = {start};
              update invoice set period_start = {start}, due_at = {start}, period_end = {}",
-            plus_month_sql(start)
+            in_wib(start, "1 month")
         ))
         .await;
     assert_eq!(shop.status().await["state"], "grace");

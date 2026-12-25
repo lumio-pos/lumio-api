@@ -8,8 +8,8 @@ use serde::Deserialize;
 use utoipa::ToSchema;
 
 use super::{
+    REASON_MAX, instant_error, outcome,
     principal::PlatformPrincipal,
-    suspension::{REASON_MAX, instant_error, outcome},
     tenants::{PlatformTenantDetailBody, PlatformTenantMissing, read_detail},
 };
 use crate::{

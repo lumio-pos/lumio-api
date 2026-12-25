@@ -3,19 +3,17 @@
 // `deletion.rs`, and the state at each boundary instant in `database.rs`.
 
 use axum::http::{Method, StatusCode};
-use lumio_api::sync_invoices;
 use serde_json::{Value, json};
 
 use crate::common::{
-    BUSINESS, EMAIL, SUBSCRIPTION_STATUS, assert_error, billing,
+    BUSINESS, EMAIL, SUBSCRIPTION_STATUS, assert_error,
     fixture::{ITEMS, column, commit_once_waiting, created, id, item, ok},
     platform::{AUDIT_ENTRIES, Platform},
-    platform_shop::{REASON, SUBSCRIPTION, Shop, TENANTS},
+    platform_shop::{REASON, SUBSCRIPTION, Shop, TENANTS, UNKNOWN},
     run, scalar, send,
     sync::{COFFEE, bill, cash_and_qris, statuses, till_shop},
 };
 
-const UNKNOWN: &str = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e";
 // The state that the dates give, and the dates.
 const STATES: [(&str, &str); 4] = [
     (
@@ -175,27 +173,15 @@ async fn invoices_ignore_a_suspension_and_a_payment_does_not_end_it() {
     shop.set_dates("trial_ends_at = date_trunc('second', now()) + interval '10 days'")
         .await;
     let suspended = ok(&shop.suspend().await).clone();
-    let now = shop.f.scalar("select now()").await;
-    let issued = sync_invoices(&shop.f.db.database(), billing().prices, now)
-        .await
-        .unwrap();
-    assert_eq!(issued, 1);
+    assert_eq!(shop.issue().await, 1);
 
     let yearly = json!({"billingInterval": "yearly"});
     ok(&shop.f.patch(SUBSCRIPTION, &shop.owner, &yearly).await);
     let invoice = shop.as_shop("/invoices").await[0].clone();
     assert_eq!(invoice["billingInterval"], "yearly");
 
-    let today: String = shop
-        .f
-        .scalar("select to_char((now() at time zone 'Asia/Jakarta')::date, 'YYYY-MM-DD')")
-        .await;
-    let path = format!(
-        "/platform/invoices/{}/mark-paid",
-        invoice["id"].as_str().unwrap()
-    );
-    let body = json!({"total": invoice["total"], "paidOn": today});
-    let paid = send(&shop.f.app, shop.console.send(Method::POST, &path, body)).await;
+    let today = shop.today().await;
+    let paid = shop.pay(&invoice, &today).await;
 
     let paid = ok(&paid);
     assert_eq!(paid["status"], "paid");

@@ -1,10 +1,11 @@
 // A shop that Lumio staff extend and suspend, seen from the shop and from the console.
 
 use axum::http::Method;
+use lumio_api::sync_invoices;
 use serde_json::{Value, json};
 
 use super::{
-    Reply, SignedIn,
+    Reply, SignedIn, billing,
     device::Till,
     fixture::{Fixture, ok},
     platform::{Platform, Staff},
@@ -15,6 +16,7 @@ use super::{
 pub const TENANTS: &str = "/platform/tenants";
 pub const SUBSCRIPTION: &str = "/subscription";
 pub const REASON: &str = "Transfer was reversed";
+pub const UNKNOWN: &str = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e";
 
 // A shop with an outlet and a till, and an Owner of the console, all on one app.
 pub struct Shop {
@@ -76,6 +78,31 @@ impl Shop {
         self.f
             .run(&format!("update subscription set {dates}"))
             .await;
+    }
+
+    // The date in WIB as YYYY-MM-DD.
+    pub async fn today(&mut self) -> String {
+        self.f
+            .scalar("select to_char((now() at time zone 'Asia/Jakarta')::date, 'YYYY-MM-DD')")
+            .await
+    }
+
+    // Marks an invoice of the shop paid on the console.
+    pub async fn pay(&self, invoice: &Value, paid_on: &str) -> Reply {
+        let id = invoice["id"].as_str().unwrap();
+        let path = format!("/platform/invoices/{id}/mark-paid");
+        let body = json!({"total": invoice["total"], "paidOn": paid_on});
+        send(&self.f.app, self.console.send(Method::POST, &path, body)).await
+    }
+
+    // Runs the invoice job for now, and tells how many invoices it issued or amended.
+    pub async fn issue(&mut self) -> u64 {
+        let now = self.f.scalar("select now()").await;
+        sync_invoices(&self.f.db.database(), billing().prices, now)
+            .await
+            .unwrap()
+            .try_into()
+            .unwrap()
     }
 
     // The state filters of the list that hold the shop.

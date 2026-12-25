@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use crate::common::{
     Reply, assert_error, billing,
     fixture::{commit_once_waiting, ok},
+    in_wib,
     platform::{AUDIT_ENTRIES, Platform, Staff},
-    platform_shop::{SUBSCRIPTION, Shop, TENANTS},
+    platform_shop::{SUBSCRIPTION, Shop, TENANTS, UNKNOWN},
     run, send,
     sync::till_shop,
     until_waiting,
@@ -37,29 +38,14 @@ async fn ends_at(shop: &Shop) -> Value {
     shop.detail().await["subscription"]["status"]["stateEndsAt"].clone()
 }
 
-async fn issue(shop: &mut Shop) -> u64 {
-    let now = shop.f.scalar("select now()").await;
-    sync_invoices(&shop.f.db.database(), billing().prices, now)
-        .await
-        .unwrap()
-        .try_into()
-        .unwrap()
-}
-
 async fn invoice(shop: &Shop) -> Value {
     shop.as_shop("/invoices").await[0].clone()
 }
 
 async fn pay(shop: &mut Shop) -> Value {
     let invoice = invoice(shop).await;
-    let today: String = shop
-        .f
-        .scalar("select to_char((now() at time zone 'Asia/Jakarta')::date, 'YYYY-MM-DD')")
-        .await;
-    let id = invoice["id"].as_str().unwrap();
-    let path = format!("/platform/invoices/{id}/mark-paid");
-    let body = json!({"total": invoice["total"], "paidOn": today});
-    ok(&send(&shop.f.app, shop.console.send(Method::POST, &path, body)).await).clone()
+    let today = shop.today().await;
+    ok(&shop.pay(&invoice, &today).await).clone()
 }
 
 async fn text(shop: &mut Shop, instant: &str) -> String {
@@ -70,10 +56,27 @@ async fn text(shop: &mut Shop, instant: &str) -> String {
         .await
 }
 
-fn in_wib(instant: &str, interval: &str) -> String {
-    format!(
-        "(({instant}) at time zone 'Asia/Jakarta' + interval '{interval}') at time zone 'Asia/Jakarta'"
-    )
+// Moves the shop and its invoice in time.
+async fn later(shop: &mut Shop, days: i64) {
+    let by = format!("interval '{days} days'");
+    shop.set_dates(&format!(
+        "trial_ends_at = trial_ends_at - {by}, grace_extended_to = grace_extended_to - {by}"
+    ))
+    .await;
+    shop.f
+        .run(&format!(
+            "update invoice set issued_at = issued_at - {by}, due_at = due_at - {by},
+                 period_start = period_start - {by}, period_end = period_end - {by}"
+        ))
+        .await;
+}
+
+// Adds a person of the console who may extend a shop and is no Owner.
+async fn with_extender(mut shop: Shop) -> (Shop, Staff) {
+    let mut p = Platform::on(shop.f.db).await;
+    let role = p.staff(&["invoices.view", "tenants.extend"]).await;
+    shop.f.db = p.db;
+    (shop, role)
 }
 
 #[tokio::test]
@@ -82,7 +85,7 @@ async fn an_extended_trial_moves_its_open_invoice_and_a_paid_one_is_not_extended
         let mut shop = Shop::open().await;
         shop.set_dates(&format!("{TRIAL}, billing_interval = '{interval}'"))
             .await;
-        assert_eq!(issue(&mut shop).await, 1);
+        assert_eq!(shop.issue().await, 1);
         let invoice_before = invoice(&shop).await;
         let before = shop.detail().await;
         assert_eq!(before["lastExtension"], Value::Null);
@@ -109,7 +112,7 @@ async fn an_extended_trial_moves_its_open_invoice_and_a_paid_one_is_not_extended
         expected["dueAt"] = json!(new_end);
         expected["periodEnd"] = json!(text(&mut shop, &in_wib("trial_ends_at", length)).await);
         assert_eq!(invoice(&shop).await, expected);
-        assert_eq!(issue(&mut shop).await, 0);
+        assert_eq!(shop.issue().await, 0);
         assert_eq!(invoice(&shop).await, expected);
 
         let paid = pay(&mut shop).await;
@@ -149,14 +152,11 @@ async fn a_payment_and_an_extension_at_the_same_time_run_one_after_the_other() {
     for payment_first in [false, true] {
         let mut shop = Shop::open().await;
         shop.set_dates(TRIAL).await;
-        issue(&mut shop).await;
+        shop.issue().await;
         let invoice = invoice(&shop).await;
         let end = ends_at(&shop).await;
         let new_end = text(&mut shop, "trial_ends_at + interval '7 days'").await;
-        let today: String = shop
-            .f
-            .scalar("select to_char((now() at time zone 'Asia/Jakarta')::date, 'YYYY-MM-DD')")
-            .await;
+        let today = shop.today().await;
         if payment_first {
             let number = invoice["number"].as_str().unwrap();
             let pay = format!(
@@ -176,13 +176,8 @@ async fn a_payment_and_an_extension_at_the_same_time_run_one_after_the_other() {
                 shop.console.id
             );
             let mut held = shop.f.hold(&extend).await;
-            let path = format!(
-                "/platform/invoices/{}/mark-paid",
-                invoice["id"].as_str().unwrap()
-            );
-            let body = json!({"total": invoice["total"], "paidOn": today});
             let (reply, ()) = tokio::join!(
-                send(&shop.f.app, shop.console.send(Method::POST, &path, body)),
+                shop.pay(&invoice, &today),
                 commit_once_waiting(&shop.f, &mut held, 1)
             );
             assert_eq!(ok(&reply)["periodStart"], new_end);
@@ -194,21 +189,7 @@ async fn a_payment_and_an_extension_at_the_same_time_run_one_after_the_other() {
 async fn a_shop_sells_through_an_extended_grace_and_pays_from_its_start() {
     let mut shop = Shop::open().await;
     shop.set_dates(TRIAL).await;
-    issue(&mut shop).await;
-    // Moves the shop and its invoice in time.
-    let later = async |shop: &mut Shop, days: i64| {
-        let by = format!("interval '{days} days'");
-        shop.set_dates(&format!(
-            "trial_ends_at = trial_ends_at - {by}, grace_extended_to = grace_extended_to - {by}"
-        ))
-        .await;
-        shop.f
-            .run(&format!(
-                "update invoice set issued_at = issued_at - {by}, due_at = due_at - {by},
-                     period_start = period_start - {by}, period_end = period_end - {by}"
-            ))
-            .await;
-    };
+    shop.issue().await;
     later(&mut shop, 12).await;
     let invoice_before = invoice(&shop).await;
     let before = shop.detail().await;
@@ -258,19 +239,9 @@ async fn a_shop_sells_through_an_extended_grace_and_pays_from_its_start() {
 async fn a_payment_after_an_extended_grace_starts_at_its_date() {
     let mut shop = Shop::open().await;
     shop.set_dates(TRIAL).await;
-    issue(&mut shop).await;
-    shop.set_dates(
-        "trial_ends_at = trial_ends_at - interval '25 days',
-         grace_extended_to = now() - interval '1 second'",
-    )
-    .await;
-    shop.f
-        .run(
-            "update invoice set issued_at = issued_at - interval '25 days',
-                 due_at = due_at - interval '25 days',
-                 period_start = period_start - interval '25 days',
-                 period_end = period_end - interval '25 days'",
-        )
+    shop.issue().await;
+    later(&mut shop, 25).await;
+    shop.set_dates("grace_extended_to = now() - interval '1 second'")
         .await;
     let today = text(
         &mut shop,
@@ -309,9 +280,7 @@ async fn a_role_extends_a_shop_once_and_an_owner_extends_it_again() {
     for (dates, most) in [(TRIAL, 30), (GRACE, 14)] {
         let mut shop = Shop::open().await;
         shop.set_dates(dates).await;
-        let mut p = Platform::on(shop.f.db).await;
-        let role = p.staff(&["invoices.view", "tenants.extend"]).await;
-        shop.f.db = p.db;
+        let (shop, role) = with_extender(shop).await;
         let end = ends_at(&shop).await;
 
         let refused = extend(&shop, &role, most + 1, &end).await;
@@ -352,9 +321,7 @@ async fn a_role_does_not_extend_the_grace_of_a_shop_whose_trial_an_owner_extende
     let mut shop = Shop::open().await;
     ok(&extend_now(&shop, 1).await);
     shop.set_dates(GRACE).await;
-    let mut p = Platform::on(shop.f.db).await;
-    let role = p.staff(&["invoices.view", "tenants.extend"]).await;
-    shop.f.db = p.db;
+    let (shop, role) = with_extender(shop).await;
     let end = ends_at(&shop).await;
     let refused = extend(&shop, &role, 1, &end).await;
     assert_error(&refused, StatusCode::FORBIDDEN, "E-700021", "_root");
@@ -413,12 +380,7 @@ async fn a_request_with_a_wrong_value_changes_nothing() {
     }
     for (tenant, status, code, field) in [
         ("x", StatusCode::BAD_REQUEST, "E-100008", "tenantId"),
-        (
-            "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e",
-            StatusCode::NOT_FOUND,
-            "E-700011",
-            "_root",
-        ),
+        (UNKNOWN, StatusCode::NOT_FOUND, "E-700011", "_root"),
     ] {
         let path = format!("{TENANTS}/{tenant}/extend");
         let body = json!({"days": 1, "stateEndsAt": end, "reason": "x"});

@@ -5645,7 +5645,6 @@ async fn only_a_tenant_that_was_read_only_for_12_months_is_deleted() {
     }
 }
 
-// The rules are the twin of src/api/subscription.rs, so each case is one of its unit tests.
 #[tokio::test]
 async fn an_extended_grace_ends_before_one_month_after_the_lapse_in_wib() {
     let test_db = TestDb::start().await;
@@ -5669,6 +5668,7 @@ async fn an_extended_grace_ends_before_one_month_after_the_lapse_in_wib() {
     }
 }
 
+// The rules are the twin of src/api/subscription.rs, so each case is one of its unit tests.
 #[tokio::test]
 async fn the_state_and_the_deletion_instant_of_the_database_are_those_of_the_api() {
     const TRIAL: &str = r#""trial_ends_at": "2027-01-18T09:00:00Z""#;

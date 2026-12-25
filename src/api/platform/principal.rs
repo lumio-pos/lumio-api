@@ -40,9 +40,7 @@ impl PlatformPrincipal {
     /// Refuses with 403 `E-110011` a staff member whose role lacks the permission. A handler calls
     /// it before any other check.
     pub(super) fn require(&self, permission: PlatformPermission) -> Result<(), ApiError> {
-        if permission::held(self.session.is_owner, &self.session.permissions)
-            .contains(&permission.name())
-        {
+        if holds(self.session.is_owner, &self.session.permissions, permission) {
             Ok(())
         } else {
             Err(ApiError::PermissionDenied)
@@ -107,16 +105,19 @@ impl PlatformPrincipal {
             .ok_or(ApiError::NotSignedIn)?;
         let is_owner = role.try_get("", "is_owner").map_err(database_error)?;
         let listed: Vec<String> = role.try_get("", "permissions").map_err(database_error)?;
-        let held = permission::held(is_owner, &listed);
         if permissions
             .iter()
-            .all(|needed| held.contains(&needed.name()))
+            .all(|&needed| holds(is_owner, &listed, needed))
         {
             Ok((tx, is_owner))
         } else {
             Err(ApiError::PermissionDenied)
         }
     }
+}
+
+fn holds(is_owner: bool, listed: &[String], needed: PlatformPermission) -> bool {
+    permission::held(is_owner, listed).contains(&needed.name())
 }
 
 impl<S> FromRequestParts<S> for PlatformPrincipal

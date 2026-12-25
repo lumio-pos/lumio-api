@@ -93,6 +93,13 @@ pub const BANK_NAME: &str = "Bank Uji";
 pub const BANK_ACCOUNT_NUMBER: &str = "000-000-0000";
 pub const BANK_ACCOUNT_HOLDER: &str = "PT Uji Lumio";
 
+// The SQL of `instant` plus `interval`, on the calendar of WIB.
+pub fn in_wib(instant: &str, interval: &str) -> String {
+    format!(
+        "(({instant}) at time zone 'Asia/Jakarta' + interval '{interval}') at time zone 'Asia/Jakarta'"
+    )
+}
+
 pub fn billing() -> BillingConfig {
     BillingConfig {
         prices: PlanPrices::new(PLAN_MONTHLY_PER_OUTLET, PLAN_YEARLY_PER_OUTLET).unwrap(),
