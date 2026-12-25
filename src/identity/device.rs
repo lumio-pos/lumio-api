@@ -1,5 +1,6 @@
 // The cashier device's side of identity: the enrolment code, the token pair and the bearer lookup.
-// The functions behind them are in `migrations/20261220000001_enrol_devices.sql`.
+// The functions behind them are in `migrations/20261220000001_enrol_devices.sql`, and the rules of
+// the tokens in `migrations/20261225000002_refresh_device_after_lost_answer.sql`.
 
 use sea_orm::{
     ConnectionTrait, DbBackend, DbErr, Statement,
@@ -54,7 +55,8 @@ pub struct DeviceSession {
 
 pub enum DeviceRefreshOutcome {
     Refreshed(DeviceTokens),
-    /// The token is unknown, expired or reused. A reuse has revoked the family.
+    /// The token is unknown or expired, or a newer pair was used. More than a minute after that it
+    /// is a reuse, which has revoked the family.
     Refused,
     /// The device is revoked and may not push any more.
     Revoked,
@@ -120,7 +122,9 @@ impl Identity {
     }
 
     /// The device of an access token, revoked or not, before any tenant is known. None for a token
-    /// that is unknown or expired, or of an epoch the device has left.
+    /// that is unknown or expired, or of an epoch the device has left. The first call with a token
+    /// shows that the device has the pair, so it ends the refresh tokens exchanged before. It waits
+    /// for the row of the device, so a request looks its token up before it opens a transaction.
     pub async fn find_device_session(
         &self,
         token: &DeviceAccessToken,
@@ -146,8 +150,8 @@ impl Identity {
     }
 
     /// Swaps a refresh token for a new pair of its family, after the proof was checked. One call
-    /// decides and writes under a lock on the device and the family. The reuse of a token revokes
-    /// the family before this returns, so the revocation is kept.
+    /// decides and writes under a lock on the device. The reuse of a token revokes the family before
+    /// this returns, so the revocation is kept.
     pub async fn refresh_device(
         &self,
         token: &DeviceRefreshToken,

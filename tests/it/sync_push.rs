@@ -33,7 +33,8 @@ const INGEST_WAIT: Duration = Duration::from_secs(5);
 impl Fixture {
     // One push for each of `tills`, with `sequence` and operations numbered from `first_number`.
     // Each is stopped at the lock of its device row once it has an ingest place, so it keeps the
-    // place until the transaction of the lock is committed or the statement times out.
+    // place until the transaction of the lock is committed or the statement times out. The first
+    // call of a token needs that row before the place, so it is made before.
     async fn running_pushes(
         &mut self,
         tills: &[&Till],
@@ -43,6 +44,7 @@ impl Fixture {
         let mut holds = Vec::new();
         let mut running = Vec::new();
         for (till, number) in tills.iter().zip(first_number..) {
+            ok(&self.status_by(&till.access).await);
             holds.push(
                 self.hold(&format!(
                     "select 1 from device where id = '{}' for update",
@@ -530,6 +532,8 @@ async fn a_second_push_of_one_device_in_flight_gets_429_and_the_first_still_runs
     );
     s.f.contact_at(&device, "2 hours").await;
     let silent = s.f.last_contact(&device).await;
+    // The token has made its first call, which waits for the device row too.
+    ok(&s.f.status_by(&s.till.access).await);
     // The first push waits for the lock of the device row, which this connection holds.
     let mut held =
         s.f.hold(&format!(
@@ -607,6 +611,7 @@ async fn a_third_device_waits_for_a_place_and_is_refused_with_contact_when_none_
         s.f.till(&s.owner, 1, &KEY_A).await,
     ];
     let fourth = s.f.till(&s.owner, 1, &KEY_A).await;
+    ok(&s.f.status_by(&fourth.access).await);
     let (mut holds, running) = s.f.running_pushes(&tills, 2, 4).await;
     // The queued pushes must still be waiting when the holders are cut off, so their wait has to
     // end well after that: this margin absorbs a slow runner, and it is under the 5 s of the cut.

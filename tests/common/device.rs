@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    DEVICE_KEY_A, DEVICE_KEY_B, EMAIL, ENROL_DEVICE, REFRESH_DEVICE, Reply, SignedIn, assert_error,
+    DEVICE_KEY_A, DEVICE_KEY_B, EMAIL, ENROL_DEVICE, REFRESH_DEVICE, Reply, SUBSCRIPTION_STATUS,
+    SignedIn, assert_error,
     fixture::{Fixture, created, id},
     post_json, send,
 };
@@ -208,6 +209,14 @@ impl Till {
     pub fn acts_for(&self, staff: &str, key: &TestKey) -> String {
         staff_proof(key, &staff_claims(&self.device.device, staff, &self.access))
     }
+
+    // The same till with the pair that a refresh gave.
+    pub fn renewed(&self, pair: &Value) -> Self {
+        Self {
+            device: self.device.renewed(pair),
+            access: pair["accessToken"].as_str().unwrap().to_owned(),
+        }
+    }
 }
 
 impl Fixture {
@@ -260,6 +269,12 @@ impl Fixture {
             None => Body::empty(),
         };
         send(&self.app, builder.body(body).unwrap()).await
+    }
+
+    // A call with the access token of a device. It is no contact.
+    pub async fn status_by(&self, access: &str) -> Reply {
+        self.call_with_token(Method::GET, SUBSCRIPTION_STATUS, access, None, None)
+            .await
     }
 
     // The tenant of the first account.
