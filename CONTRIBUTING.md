@@ -25,7 +25,7 @@ This file is identical in every Lumio repository. What only one repository has (
 
 - Cut a work branch from `develop`. `type` is a commit type from the table below. `LUM-n` is the issue id. The rest is lowercase kebab-case English, for example `feat/LUM-12-product-photo-grid` or `fix/LUM-31-cart-lost-on-sync-timeout`.
 - Never push or force push to `develop` or `main`. GitHub rulesets refuse it.
-- Rewrite only your own work branch, and push a rewrite with `--force-with-lease`.
+- Rewrite only your own work branch, and push a rewrite with `--force-with-lease --force-if-includes`. After a fetch, the lease alone lets the push drop commits you have not seen. When the push is rejected, look at those commits first.
 - GitHub deletes the head branch when its pull request is merged.
 - There is no hotfix branch. A fix goes into `develop` and ships in a patch release.
 
