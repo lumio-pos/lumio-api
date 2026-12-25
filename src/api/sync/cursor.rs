@@ -15,6 +15,7 @@
 // alone gain it, else the prefix. One bump covers every field added before the next release, because
 // only a deployed binary hands out a cursor. A field that is null for every record when it is added,
 // and whose null means the same as no field, needs no bump: a later value is stamped by its write.
+// A client that learns the field later drops its own cursor once.
 
 use sea_orm::prelude::Uuid;
 use sha2::{Digest, Sha256};
