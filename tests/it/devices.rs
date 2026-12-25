@@ -398,6 +398,13 @@ async fn a_code_for_a_device_enrols_it_again_with_a_new_key_and_epoch() {
     );
     assert_eq!(after, Some(json!({"outletId": id(1), "deviceLetter": "D"})));
 
+    // A device that comes back gets the letter it had there, so moving does not use them up.
+    for (outlet, letter) in [(2, "A"), (1, "D")] {
+        let code = f.code(&owner, outlet, Some(&held.device)).await;
+        let back = created(&f.enrol(&code, &KEY_A, Some(&held.device)).await).clone();
+        assert_eq!(back["device"]["deviceLetter"], letter);
+    }
+
     // A revoked device is not enrolled again, and a code made before the revoke dies with it.
     let before_revoke = f.code(&owner, 1, Some(&first.device)).await;
     f.run(&format!(

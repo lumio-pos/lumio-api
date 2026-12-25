@@ -26,14 +26,21 @@ async fn lock(tx: &TenantTx, outlet_id: Uuid) -> Result<(), ApiError> {
 /// first letter that no device ever had in the outlet comes first. When there is none, a letter
 /// comes back: one whose devices sold nothing first, then the one given out the longest ago.
 ///
+/// A device that comes back to the outlet, `returning`, first gets a letter that only it had there,
+/// because its counter goes on.
+///
 /// The device row has only the letter of today. The letters of devices that moved away are in the
 /// audit entries of the enrolments, which are kept as long as the tenant. An enrolment and its entry
 /// have the same instant, the start of their transaction, so the entry is found by the index on
 /// `at` and not by reading the whole log, where every sale writes too. The look for a sale is
 /// ordered by the receipt number for the same reason: it makes PostgreSQL take the index of a device.
-/// It asks for a sale in any outlet, because no index has the device and the outlet, and the sales
-/// of a till that sold elsewhere for years would all be read.
-pub(super) async fn next(tx: &TenantTx, outlet_id: Uuid) -> Result<Option<String>, ApiError> {
+/// It asks for a sale in any outlet: no index has the device and the outlet, so a filter on the
+/// outlet could read every sale of a till that sold elsewhere.
+pub(super) async fn next(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+    returning: Option<Uuid>,
+) -> Result<Option<String>, ApiError> {
     tx.query_one_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "with held as (
@@ -53,14 +60,15 @@ pub(super) async fn next(tx: &TenantTx, outlet_id: Uuid) -> Result<Option<String
          left join held h on h.letter = l.letter
          group by l.letter
          having bool_or(h.in_use) is not true
-         order by bool_or((
+         order by bool_and(h.device_id = $3::uuid) is not true,
+                  bool_or((
                       select true from sale s
                       where s.tenant_id = $1 and s.device_id = h.device_id
                       order by s.receipt_number limit 1
                   )) is true,
                   max(h.at) nulls first, l.letter
          limit 1",
-        [tx.tenant_id().into(), outlet_id.into()],
+        [tx.tenant_id().into(), outlet_id.into(), returning.into()],
     ))
     .await
     .map_err(database_error)?
@@ -70,9 +78,13 @@ pub(super) async fn next(tx: &TenantTx, outlet_id: Uuid) -> Result<Option<String
 }
 
 /// Holds the letters of the outlet and takes the next one, or refuses with `E-170006`.
-pub(super) async fn take(tx: &TenantTx, outlet_id: Uuid) -> Result<String, ApiError> {
+pub(super) async fn take(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+    returning: Option<Uuid>,
+) -> Result<String, ApiError> {
     lock(tx, outlet_id).await?;
-    next(tx, outlet_id)
+    next(tx, outlet_id, returning)
         .await?
         .ok_or(ApiError::DeviceLettersUsed)
 }

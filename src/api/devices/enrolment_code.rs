@@ -311,7 +311,7 @@ pub(in crate::api) async fn create_enrolment_code(
     }
     // The enrolment takes the letter under a lock, so this only refuses early.
     let needs_letter = device.as_ref().is_none_or(|row| row.outlet_id != outlet_id);
-    if needs_letter && letter::next(&tx, outlet_id).await?.is_none() {
+    if needs_letter && letter::next(&tx, outlet_id, None).await?.is_none() {
         return Err(ApiError::DeviceLettersUsed.into());
     }
 
