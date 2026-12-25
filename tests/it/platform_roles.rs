@@ -208,6 +208,42 @@ async fn a_refused_change_writes_nothing() {
     assert_eq!(written(&mut p).await, before);
 }
 
+// Two Owners open the same role. The second one saves a list that was made from the old permissions.
+#[tokio::test]
+async fn a_change_made_from_old_permissions_is_refused() {
+    let mut p = Platform::start().await;
+    let owner = p.owner().await;
+    let role = create(&owner, 1, "Finance", &["invoices.view", "audit.view"]);
+    created(&send(&p.app, role).await);
+    let first = json!({
+        "permissions": ["invoices.view"],
+        "shownPermissions": ["audit.view", "invoices.view"],
+    });
+    ok(&send(&p.app, update(&owner, &id(1), first.clone())).await);
+    let before = written(&mut p).await;
+
+    // The first change again, as after a lost answer.
+    ok(&send(&p.app, update(&owner, &id(1), first)).await);
+    for shown in [
+        json!(["invoices.view", "audit.view"]),
+        json!(["audit.view"]),
+        json!([]),
+    ] {
+        let second = json!({
+            "name": "Billing",
+            "permissions": ["invoices.view", "invoices.mark-paid", "audit.view"],
+            "shownPermissions": shown,
+        });
+        let reply = send(&p.app, update(&owner, &id(1), second)).await;
+        assert_error(&reply, StatusCode::CONFLICT, "E-700018", "shownPermissions");
+    }
+    assert_eq!(written(&mut p).await, before);
+
+    let again = json!({"permissions": [], "shownPermissions": ["invoices.view"]});
+    let reply = send(&p.app, update(&owner, &id(1), again)).await;
+    assert_eq!(ok(&reply)["permissions"], json!([]));
+}
+
 #[tokio::test]
 async fn not_even_an_owner_changes_or_deletes_the_owner_role() {
     let mut p = Platform::start().await;

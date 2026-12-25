@@ -160,6 +160,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-700015`: status 400, field `paidOn`. The date is after today in WIB.
 /// - `E-700016`: status 400, field `paidOn`. The date is before the WIB date the invoice was issued.
 /// - `E-700017`: status 409. The date gives a period that has already ended. Nothing is paid.
+/// - `E-700018`: status 409, field `shownPermissions`. The permissions of the role are not the ones that were sent as shown. Nothing is changed.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -403,6 +404,8 @@ pub enum ApiError {
     PaidOnBeforeIssue,
     #[serde(rename = "E-700017")]
     PaidPeriodOver,
+    #[serde(rename = "E-700018")]
+    PlatformRolePermissionsChanged,
 }
 
 /// One reason the request failed.
@@ -840,6 +843,10 @@ impl ApiError {
                 StatusCode::CONFLICT,
                 "The date of the transfer gives a period that has already ended.",
             ),
+            Self::PlatformRolePermissionsChanged => (
+                StatusCode::CONFLICT,
+                "The permissions of the role have changed since they were shown. Read the role again.",
+            ),
         };
         (status, self.body(Cow::Borrowed(message)))
     }
@@ -894,6 +901,7 @@ impl ApiError {
             Self::PlatformRoleNameTaken => "name",
             Self::InvoiceTotalChanged => "total",
             Self::PaidOnInFuture | Self::PaidOnBeforeIssue => "paidOn",
+            Self::PlatformRolePermissionsChanged => "shownPermissions",
             _ => ROOT_FIELD,
         }
     }

@@ -167,6 +167,7 @@ Any of these fields. A field that is absent stays as it is.
 |---|---|---|---|---|
 | `name` | string | optional | as `PlatformRole.name` | |
 | `permissions` | array of string, enum `PlatformPermission` | optional | unique values | The whole new list. It replaces the old one. |
+| `shownPermissions` | array of string, enum `PlatformPermission` | optional | unique values | The permissions that the person saw when they made the change, in any order. |
 
 ### PlatformTenant (list row)
 
@@ -380,9 +381,9 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: Owner role only.
 - Request: body `PlatformRoleUpdate`.
 - Response: 200, `result` is `PlatformRole`.
-- Errors: 404 `E-700007`. 403 `E-700010` the Owner role. 409 `E-700008` `name`. Permission names as in `createPlatformRole`.
-- Rules: the change applies to everyone with the role at their next request.
-- Status: Decided (PRD, story 3). Settled by the session on 23 December 2026 for the shape.
+- Errors: 404 `E-700007`. 403 `E-700010` the Owner role. 409 `E-700018` `shownPermissions`. 409 `E-700008` `name`. The names in `permissions` as in `createPlatformRole`.
+- Rules: the change applies to everyone with the role at their next request. When `permissions` would change the role and `shownPermissions` is not the list that it has now, another Owner changed it in between: the answer is `E-700018` and nothing is written. The console then reads the role again, shows its permissions and asks again. A repeat after a lost answer changes nothing and is never refused for it. Without `shownPermissions` the last change wins, and so it does for `name`.
+- Status: Decided (PRD, story 3). Settled by the session on 23 December 2026 for the shape, and on 25 December 2026 for `shownPermissions` (LUM-229).
 
 ### deletePlatformRole
 
@@ -525,6 +526,7 @@ An entry goes 3 years after its `at`, by an hourly job. No other way to delete o
 - `E-700015`: status 400, field `paidOn`. The date is after today in WIB.
 - `E-700016`: status 400, field `paidOn`. The date is before the invoice was issued.
 - `E-700017`: status 409. The date gives a period that has already ended (`billing.md`, "Mark invoice paid").
+- `E-700018`: status 409, field `shownPermissions`. The permissions of the role are not the ones that were sent as shown.
 
 ### Settled by the session on 23 December 2026
 
