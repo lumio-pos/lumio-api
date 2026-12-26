@@ -84,6 +84,7 @@ async fn a_first_create_gives_201_a_repeat_200_and_another_body_409() {
             "name": "Kedai Pusat",
             "address": "Jl. Pahlawan No. 12, Samarinda",
             "phone": null,
+            "receiptPrefix": null,
             "legalEntityId": id(900),
             "timeZone": "Asia/Makassar",
             "businessDayCutoff": "04:00",
@@ -739,6 +740,66 @@ async fn an_update_changes_only_what_it_names_and_records_changed_fields_only() 
     );
     let updated: bool = f.scalar("select updated_at > created_at from outlet").await;
     assert!(updated);
+}
+
+#[tokio::test]
+async fn a_receipt_prefix_is_set_in_capitals_kept_and_cleared() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let new = created(&f.post(OUTLETS, &owner, &outlet_body(1, "Kedai 1")).await).clone();
+    assert_eq!(new["receiptPrefix"], Value::Null);
+
+    for (sent, stored) in [
+        ("futura", "FUTURA"),
+        ("7", "7"),
+        ("KOPI-1/A.2", "KOPI-1/A.2"),
+        ("ABCDEFGHIJ12", "ABCDEFGHIJ12"),
+    ] {
+        let body = json!({"receiptPrefix": sent});
+        let reply = f.patch(&outlet_path(1), &owner, &body).await;
+        assert_eq!(ok(&reply)["receiptPrefix"], stored);
+    }
+    assert_eq!(f.audit_entries("outlet.update").await, 4);
+
+    for refused in [
+        "",
+        " ",
+        "ABCDEFGHIJ123",
+        "-A",
+        "A-",
+        "A--B",
+        "A-/B",
+        "A B",
+        "A_B",
+        "KEDAI\u{c9}",
+        "A\n",
+    ] {
+        let body = json!({"receiptPrefix": refused});
+        let reply = f.patch(&outlet_path(1), &owner, &body).await;
+        assert_error(&reply, StatusCode::BAD_REQUEST, "E-100005", "receiptPrefix");
+    }
+
+    // The same value in small letters and a body that does not name it change nothing.
+    for same in [
+        json!({"receiptPrefix": "abcdefghij12"}),
+        json!({"name": "Kedai 1"}),
+    ] {
+        let reply = f.patch(&outlet_path(1), &owner, &same).await;
+        assert_eq!(ok(&reply)["receiptPrefix"], "ABCDEFGHIJ12");
+    }
+    assert_eq!(f.audit_entries("outlet.update").await, 4);
+
+    // Two outlets may have the same one.
+    created(&f.post(OUTLETS, &owner, &outlet_body(2, "Kedai 2")).await);
+    let body = json!({"receiptPrefix": "ABCDEFGHIJ12"});
+    ok(&f.patch(&outlet_path(2), &owner, &body).await);
+
+    let cleared = json!({"receiptPrefix": null});
+    let reply = f.patch(&outlet_path(1), &owner, &cleared).await;
+    assert_eq!(ok(&reply)["receiptPrefix"], Value::Null);
+    let (before, after) = f.audit_values("outlet.update").await;
+    assert_eq!(before, Some(json!({"receiptPrefix": "ABCDEFGHIJ12"})));
+    assert_eq!(after, Some(cleared));
 }
 
 #[tokio::test]

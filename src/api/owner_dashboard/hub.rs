@@ -12,15 +12,26 @@ use sea_orm::prelude::Uuid;
 use sqlx::postgres::PgListener;
 use tokio::sync::{OnceCell, broadcast};
 
-use super::places::{Place, Places};
 use crate::{
     api::{
         error::{ApiError, dashboard_streams_full},
+        places::{Limits, Place, Places},
         reports::rollup::CHANNEL,
     },
     db::Database,
 };
 
+/// `process`: one stream is a task, a small buffer and a socket, so 50 fit in the memory budget of
+/// the VM (`docs/stack.md`, "Memory budget on the VM", capped SSE streams). A starting value to
+/// measure on the VM. `tenant`: the owners and managers of one business with the app open at once
+/// (assessment). `user`: the app holds one stream for a sign-in. The others cover a phone that
+/// changes its network a few times before the server has seen that the old connections are gone
+/// (assessment).
+const STREAM_LIMITS: Limits = Limits {
+    process: 50,
+    tenant: 10,
+    user: 5,
+};
 /// What a refused stream is told to wait. A place frees when a stream ends, which is at the latest
 /// when its token expires, and 30 seconds keeps the phones that were refused from asking in a loop.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
@@ -54,7 +65,7 @@ impl Hub {
     pub(in crate::api) fn new() -> Self {
         Self {
             signals: broadcast::channel(SIGNAL_BACKLOG).0,
-            places: Places::default(),
+            places: Places::new(STREAM_LIMITS),
             listening: Arc::new(OnceCell::new()),
         }
     }

@@ -53,6 +53,7 @@ pub mod outlet {
         pub name: String,
         pub address: Option<String>,
         pub phone: Option<String>,
+        pub receipt_prefix: Option<String>,
         pub time_zone: String,
         pub business_day_cutoff: TimeTime,
         pub archived_at: Option<TimeDateTimeWithTimeZone>,

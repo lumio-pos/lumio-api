@@ -3,7 +3,7 @@
   "info": {
     "title": "Lumio API",
     "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. A PUT replaces the whole record and the last one wins, so a form that stayed open undoes what someone else changed since. A client reads the record again right before it saves and asks the user when it differs from what the form was opened with. A cashier device that sends a change from the time it was offline reads the record again too, decides for each field which change is the last one, and tells the staff member where there were two. `updatedAt` does not show every change. A later release can add a field to a response or a value to an enum of a response, such as a permission, a flag or an error code. A client ignores a field it does not know, reads an unknown value as unknown, and never refuses the response for it. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. The paths under `/platform` are for the console of Lumio staff. On any host but the one of the console, and while the console is off, they get the `NotFound` response before every other check. Their `Origin` has to be the console in place of the web back office, and is checked on every method, as is `Sec-Fetch-Site`. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "paths": {
     "/audit-events": {
@@ -3053,7 +3053,7 @@
           "devices"
         ],
         "summary": "Enrol a till with an enrolment code",
-        "description": "Enrols the till that holds the code, in the outlet of the code, and returns its credential. It needs no sign-in: the code is the credential, and the tenant, the outlet and the device come from it, never from the body. The checks run in this order and the first failure answers: the shape of the body (`E-100005`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. An unknown handle, a wrong secret, an expired, used or ended code, a code of the wrong shape and a code whose device was revoked after it was made all answer `E-170002` with the same text. Each wrong secret for a live code adds 1 to its count, and the fifth ends the code, whatever else the request carried. A code that names a device needs the same `deviceId` in the body, else `E-170002`, which is not counted. A code for a new device with the `deviceId` of a device of the tenant that is not revoked answers `E-170002` too, checked after the outlet and not counted, and stays usable, because that till needs a code made for its device. The proof is verified with `publicKey`, and a failure is `E-170003`. The code is spent only when the enrolment succeeds: `E-170003`, `E-170006` and `E-180004` leave it usable. Of two enrolments with one code at the same time, one succeeds. There is no replay: when the answer is lost, a repeat answers `E-170002` and the enrolment stays, so the manager makes a new code. For a till that enrols again, the code names the same `deviceId` and nobody revokes the till, because its unsent operations would be lost. For a new till, the manager revokes the unused one, which otherwise keeps the day close incomplete. A new device gets the first free letter of the outlet, the name `Till` and the letter, and a new epoch. A device that enrols again gets a new key and a new epoch in the outlet of the code, keeps its name and, in the same outlet, its letter, and loses its old tokens at once. The history of its earlier enrolments is kept. The write is recorded as `device.enrol` or `device.reenrol`, by the device. A client address gets at most 20 requests an hour on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can enrol.",
+        "description": "Enrols the till that holds the code, in the outlet of the code, and returns its credential. It needs no sign-in: the code is the credential, and the tenant, the outlet and the device come from it, never from the body. The checks run in this order and the first failure answers: the shape of the body (`E-100005`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. An unknown handle, a wrong secret, an expired, used or ended code, a code of the wrong shape and a code whose device was revoked after it was made all answer `E-170002` with the same text. Each wrong secret for a live code adds 1 to its count, and the fifth ends the code, whatever else the request carried. A code that names a device needs the same `deviceId` in the body, else `E-170002`, which is not counted. A code for a new device with the `deviceId` of a device of the tenant that is not revoked answers `E-170002` too, checked after the outlet and not counted, and stays usable, because that till needs a code made for its device. The proof is verified with `publicKey`, and a failure is `E-170003`. The code is spent only when the enrolment succeeds: `E-170003`, `E-170006` and `E-180004` leave it usable. Of two enrolments with one code at the same time, one succeeds. There is no replay: when the answer is lost, a repeat answers `E-170002` and the enrolment stays, so the manager makes a new code. For a till that enrols again, the code names the same `deviceId` and nobody revokes the till, because its unsent operations would be lost. For a new till, the manager revokes the unused one, which otherwise keeps the day close incomplete. A new device gets the first letter that no device ever had in the outlet, or, when all 26 were used, one that no device in use holds, the name `Till` and the letter, and a new epoch. A device that enrols again gets a new key and a new epoch in the outlet of the code, keeps its name and loses its old tokens at once. In the same outlet it keeps its letter. In another outlet it takes one as a new device does, and when it comes back to an outlet it gets the letter it had there, unless another device had that letter too. The history of its earlier enrolments is kept. The write is recorded as `device.enrol` or `device.reenrol`, by the device. A client address gets at most 20 requests an hour on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can enrol.",
         "operationId": "enrolDevice",
         "parameters": [
           {
@@ -4833,7 +4833,7 @@
           "devices"
         ],
         "summary": "Revoke a cashier device",
-        "description": "Revokes a device at once, for a till that is lost or retired. It needs `devices.manage`. A revoked device gets 403 `E-170005` on every route except `pushOperations` and `refreshDeviceToken`, and no enrolment code can enrol it again. Its credential is kept, so it can push the operations it has not sent and then wipe itself. Do not revoke a till that is only signed out (`E-170004`): it cannot push any more, and after the revoke no code can enrol it again, so its unsent sales could never be booked. Make an enrolment code for that device instead. Its live enrolment codes end in the same transaction. Its letter is free for a later enrolment, and its outlet can be archived. A device that is revoked already is returned as it is, with the first `revokedAt`, so a repeat is safe, and only the first revoke is recorded, as `device.revoke`. A device that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-170001`. It works when the tenant is `read_only`, because it only removes access.",
+        "description": "Revokes a device at once, for a till that is lost or retired. It needs `devices.manage`. A revoked device gets 403 `E-170005` on every route except `pushOperations` and `refreshDeviceToken`, and no enrolment code can enrol it again. Its credential is kept, so it can push the operations it has not sent and then wipe itself. Do not revoke a till that is only signed out (`E-170004`): it cannot push any more, and after the revoke no code can enrol it again, so its unsent sales could never be booked. Make an enrolment code for that device instead. Its live enrolment codes end in the same transaction. A later enrolment gets its letter only when all 26 were used in the outlet, and its outlet can be archived. A device that is revoked already is returned as it is, with the first `revokedAt`, so a repeat is safe, and only the first revoke is recorded, as `device.revoke`. A device that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-170001`. It works when the tenant is `read_only`, because it only removes access.",
         "operationId": "revokeDevice",
         "parameters": [
           {
@@ -9656,7 +9656,7 @@
           "catalogue"
         ],
         "summary": "Upload the photo of an item",
-        "description": "Stores the image in the body as the photo of the item and replaces the one it has. The body is the file itself, not multipart, and its `Content-Type` must be `image/jpeg`, `image/png` or `image/webp`. The file is at most 5 MiB and at most 8000 pixels on a side and 16 megapixels. The API reads the bytes to know the format, so a file that is a valid image of one of the three formats is accepted under a wrong `Content-Type`, and it is stored with the type of its bytes. The stored file is the upload without its metadata, such as the place and the camera in EXIF, XMP, IPTC and comments, and without any bytes after the image. The picture itself is not encoded again, and the colour profile and the orientation are kept. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A content type that is not allowed answers 415 `E-210010`, a file over 5 MiB answers 413 `E-100006` (from 6 MiB up the proxy refuses it with a 413 that has no body, so a client checks the size before it sends), bytes that are not a readable image answer 400 `E-210011`, and an image that is too large answers 400 `E-210018`. The API takes 8 uploads at once, and one more answers 503 `E-210019` before its body is read. An unknown item answers 404 `E-210009`. The answer has `status` `processing`: a background job makes the thumbnails within a few minutes, and the photo is then `ready`, or `failed` when the file cannot be decoded, which says to upload another. The item reaches the tills with its thumbnails at their next pull after the job ends, and until then they keep the thumbnails of the earlier photo. A till that pulls the item before that for another reason, such as a new price or a full download, gets it with no thumbnails until the job ends. The file keeps a URL that never changes what it serves, and a new upload has new URLs. The photo that was replaced is deleted from the storage two hours later. When the photo storage is not set up or cannot take the file, the answer is 503 `E-210019` and nothing is stored. The write is recorded as `item_photo.upload`.",
+        "description": "Stores the image in the body as the photo of the item and replaces the one it has. The body is the file itself, not multipart, and its `Content-Type` must be `image/jpeg`, `image/png` or `image/webp`. The file is at most 5 MiB and at most 8000 pixels on a side and 16 megapixels. The API reads the bytes to know the format, so a file that is a valid image of one of the three formats is accepted under a wrong `Content-Type`, and it is stored with the type of its bytes. The stored file is the upload without its metadata, such as the place and the camera in EXIF, XMP, IPTC and comments, and without any bytes after the image. The picture itself is not encoded again, and the colour profile and the orientation are kept. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A content type that is not allowed answers 415 `E-210010`, a file over 5 MiB answers 413 `E-100006` (from 6 MiB up the proxy refuses it with a 413 that has no body, so a client checks the size before it sends), bytes that are not a readable image answer 400 `E-210011`, and an image that is too large answers 400 `E-210018`. The API takes 8 uploads at once, 6 of one tenant and 4 of one user, and one more answers 503 `E-210019` with `Retry-After` before its body is read: send it again after that time. An unknown item answers 404 `E-210009`. The answer has `status` `processing`: a background job makes the thumbnails within a few minutes, and the photo is then `ready`, or `failed` when the file cannot be decoded, which says to upload another. The item reaches the tills with its thumbnails at their next pull after the job ends, and until then they keep the thumbnails of the earlier photo. A till that pulls the item before that for another reason, such as a new price or a full download, gets it with no thumbnails until the job ends. The file keeps a URL that never changes what it serves, and a new upload has new URLs. The photo that was replaced is deleted from the storage two hours later. When the photo storage is not set up or cannot take the file, the answer is 503 `E-210019` and nothing is stored. The write is recorded as `item_photo.upload`.",
         "operationId": "uploadItemPhoto",
         "parameters": [
           {
@@ -9957,10 +9957,20 @@
             "$ref": "#/components/responses/Internal"
           },
           "503": {
-            "description": "The database cannot serve the request (`E-100004`), or the photo storage cannot take the file now or is not set up, or 8 other uploads are in progress (`E-210019`, and nothing is stored).",
+            "description": "The database cannot serve the request (`E-100004`), or the photo storage cannot take the file now or is not set up, or a limit on uploads in progress is reached: 8 in all, 6 of one tenant or 4 of one user (`E-210019`, and nothing is stored). Only the limit sends `Retry-After`.",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
+              },
+              "retry-after": {
+                "schema": {
+                  "type": "integer",
+                  "examples": [
+                    30
+                  ],
+                  "minimum": 1
+                },
+                "description": "Only with `E-210019`. Whole seconds to wait before the same request can pass, at least 1."
               },
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -9989,7 +9999,7 @@
                     }
                   },
                   "storageUnavailable": {
-                    "summary": "The photo storage cannot take the file.",
+                    "summary": "The photo storage cannot take the file, or every place for an upload is taken.",
                     "value": {
                       "success": false,
                       "message": "The photo storage cannot take the file now or is not set up. Nothing is stored. Retry later.",
@@ -13373,7 +13383,7 @@
           "outlets"
         ],
         "summary": "Change an outlet",
-        "description": "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so a business date around the change can be shorter or longer than 24 hours. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. A cashier device calls it for its staff member, in its own outlet only, and `timeZone`, `businessDayCutoff` or `legalEntityId` in its body is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
+        "description": "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so a business date around the change can be shorter or longer than 24 hours. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A new `receiptPrefix` reaches the tills of the outlet at their next pull. The receipts that exist keep their number, and the counter of a till goes on. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. A cashier device calls it for its staff member, in its own outlet only, and `timeZone`, `businessDayCutoff` or `legalEntityId` in its body is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
         "operationId": "updateOutlet",
         "parameters": [
           {
@@ -15326,7 +15336,7 @@
           "devices"
         ],
         "summary": "Make an enrolment code for an outlet",
-        "description": "Makes the code that enrols a till to the outlet, and shows it once, in this response. It needs `devices.manage`, and the outlet must be one the user works in. The code is 10 characters of Crockford base32, valid 10 minutes, usable once, and ended by 5 wrong secrets. Only a hash is stored, and the code is in no log and no audit entry. There is no replay: each call makes a new code, and an older live code of the outlet stays valid. With `deviceId` the code enrols that device again, and a new code for a device ends every earlier live code of the same device. The device must be one of the tenant in an outlet the user works in, else 404 `E-170001`, and not revoked, else 403 `E-170005`. A code for a new device, or for a device that moves to another outlet, needs a free device letter in the outlet, else 409 `E-170006`. An archived outlet answers 409 `E-180004`. A tenant in `read_only` gets 403 `E-100010` for a code for a new device, and can make a code for a device that exists. The write is recorded as `enrolment_code.create`, with the outlet, the device and the expiry only. A till whose data was cleared has no `deviceId`, so make a code for a new device, enrol it, and only then revoke the old device, so the new one gets another letter.",
+        "description": "Makes the code that enrols a till to the outlet, and shows it once, in this response. It needs `devices.manage`, and the outlet must be one the user works in. The code is 10 characters of Crockford base32, valid 10 minutes, usable once, and ended by 5 wrong secrets. Only a hash is stored, and the code is in no log and no audit entry. There is no replay: each call makes a new code, and an older live code of the outlet stays valid. With `deviceId` the code enrols that device again, and a new code for a device ends every earlier live code of the same device. The device must be one of the tenant in an outlet the user works in, else 404 `E-170001`, and not revoked, else 403 `E-170005`. A code for a new device, or for a device that moves to another outlet, needs a device letter that no device in use holds in the outlet, else 409 `E-170006`. An archived outlet answers 409 `E-180004`. A tenant in `read_only` gets 403 `E-100010` for a code for a new device, and can make a code for a device that exists. The write is recorded as `enrolment_code.create`, with the outlet, the device and the expiry only. A till whose data was cleared has no `deviceId`, so make a code for a new device, enrol it, and only then revoke the old device, so the new one gets another letter.",
         "operationId": "createEnrolmentCode",
         "parameters": [
           {
@@ -20877,7 +20887,7 @@
           "platform"
         ],
         "summary": "List the log of Lumio staff",
-        "description": "Returns one page of what Lumio staff did, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view` and `invoices.view` together, because the entry of a payment shows its total. There is no `sort`. Each filter is an exact match, and the filters combine with and. A failed sign-in, `staff.sign_in_failed`, is listed only for the Owner role: for any other role the page leaves it out, and is empty when `action` asks for it. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
+        "description": "Returns one page of what Lumio staff did, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view` and `invoices.view` together, because the entry of a payment shows its total. There is no `sort`. `from` is included and `to` is not. Every other filter is an exact match, and the filters combine with and. A failed sign-in, `staff.sign_in_failed`, is listed only for the Owner role: for any other role the page leaves it out, and is empty when `action` asks for it. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
         "operationId": "listPlatformAuditEntries",
         "parameters": [
           {
@@ -20902,6 +20912,28 @@
               "minimum": 1
             },
             "example": 50
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Only entries at or after this instant, written as an RFC 3339 date-time with its zone.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "example": "2027-01-19T17:00:00Z"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Only entries before this instant, written as an RFC 3339 date-time with its zone.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "example": "2027-01-20T17:00:00Z"
           },
           {
             "name": "actorStaffId",
@@ -23239,7 +23271,7 @@
           "platform"
         ],
         "summary": "Change a role of the Lumio staff",
-        "description": "Changes the fields that the body names and leaves the others. It needs the Owner role. Everyone with the role gets the change at their next request. The Owner role answers 403 `E-700010`. A permission that `PlatformPermission` does not list and one given twice are refused as in `createPlatformRole`. A `name` that another role has, ignoring letter case, answers 409 `E-700008`. A body that changes nothing, a list with the same permissions in another order included, writes nothing and records nothing. The write is recorded in the log as `role.update`, with the changed fields only.",
+        "description": "Changes the fields that the body names and leaves the others. It needs the Owner role. Everyone with the role gets the change at their next request. The Owner role answers 403 `E-700010`. A name in `permissions` that `PlatformPermission` does not list, and one given twice there, are refused as in `createPlatformRole`. A `name` that another role has, ignoring letter case, answers 409 `E-700008`. When `permissions` would change the role and `shownPermissions` is not the list that it has now, somebody else changed the role in between: the answer is 409 `E-700018` and nothing is written, so the console reads the role again and asks the person. A body that changes nothing, a list with the same permissions in another order included, writes nothing and records nothing. The write is recorded in the log as `role.update`, with the changed fields only.",
         "operationId": "updatePlatformRole",
         "parameters": [
           {
@@ -23269,6 +23301,10 @@
                 "permissions": [
                   "invoices.view",
                   "audit.view"
+                ],
+                "shownPermissions": [
+                  "invoices.view",
+                  "invoices.mark-paid"
                 ]
               }
             }
@@ -23470,7 +23506,7 @@
             }
           },
           "409": {
-            "description": "Another role has this name, ignoring letter case (`E-700008`).",
+            "description": "Another role has this name, ignoring letter case (`E-700008`), or the role has other permissions than `shownPermissions` (`E-700018`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -23484,18 +23520,39 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "example": {
-                  "success": false,
-                  "message": "A role with this name exists. Names are compared ignoring letter case.",
-                  "meta": {},
-                  "errors": [
-                    {
-                      "code": "E-700008",
-                      "field": "name",
-                      "message": "A role with this name exists. Names are compared ignoring letter case."
+                "examples": {
+                  "nameTaken": {
+                    "summary": "Another role has this name.",
+                    "value": {
+                      "success": false,
+                      "message": "A role with this name exists. Names are compared ignoring letter case.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-700008",
+                          "field": "name",
+                          "message": "A role with this name exists. Names are compared ignoring letter case."
+                        }
+                      ],
+                      "result": null
                     }
-                  ],
-                  "result": null
+                  },
+                  "permissionsChanged": {
+                    "summary": "Somebody else changed the permissions of the role.",
+                    "value": {
+                      "success": false,
+                      "message": "The permissions of the role have changed since they were shown. Read the role again.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-700018",
+                          "field": "shownPermissions",
+                          "message": "The permissions of the role have changed since they were shown. Read the role again."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
                 }
               }
             }
@@ -39348,6 +39405,7 @@
           "name",
           "address",
           "phone",
+          "receiptPrefix",
           "timeZone",
           "businessDayCutoff",
           "businessDayEffectiveFrom",
@@ -39500,6 +39558,19 @@
                 }
               ]
             ]
+          },
+          "receiptPrefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The front part of the receipt numbers: the till writes `<receiptPrefix>-<deviceLetter>-<counter>`, such as `FUTURA-A-000001`. Null means the till makes the front part itself. After a change the counter goes on.",
+            "examples": [
+              "FUTURA"
+            ],
+            "maxLength": 12,
+            "minLength": 1,
+            "pattern": "^[A-Z0-9]+([-/.][A-Z0-9]+)*$"
           },
           "tenders": {
             "type": "array",
@@ -41615,7 +41686,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now, a statement ran past its time limit, or the request was stopped to end a deadlock. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, does not match the schema of the operation, breaks a rule of one field, or is JSON that took more than 30 seconds to arrive, except on `pushOperations`. `field` names the field, or is `_root` when the body as a whole is refused.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget is used up: one of the client, or one of the whole service where the operation says so. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range. `field` names the parameter, or is `_root` when the query cannot be read as a whole.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values, or an option of a modifier group has the `id` of an option of another group, and `field` names it. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired. Also a cashier device whose `x-lumio-staff` header is missing or does not fit, on an operation that needs the staff member.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-110017`: status 400, field `turnstileToken`. The Turnstile token is missing, too long, not valid, expired or used already. Get a new token from the widget and send the request again.\n- `E-120001`: status 403. A billing operation is called with a bearer token or a device credential. Billing is for the web back office only.\n- `E-120002`: status 404. The invoice is not found. An invoice of another tenant is not found either.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks. A cashier device gets it too when it gives a profile with a back-office account a new role or deactivates it.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role, works in all outlets and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, the field that is wrong. A value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet of the device are not told apart from a wrong PIN.\n- `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.\n- `E-160007`: status 403. The staff member that a device names in `x-lumio-staff` is unknown, deactivated, without a PIN or not in the outlet of the device. The causes are not told apart. `createRefund` answers it when the PIN was right and the profile stopped being active in that outlet before the refund was written.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`, or field `categoryName` of a row that `importItems` skipped. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group, item or ingredient that the body names does not exist, the ingredient is not an ingredient, or the item is not sold as goods.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.\n- `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet where `getStockLevel` asks for it, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.\n- `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.\n- `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.\n- `E-220004`: status 400, the field names which. A unit cost is negative.\n- `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.\n- `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.\n- `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400002`: status 404. The refund is not found. A refund of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.\n- `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.\n- `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.\n- `E-400006`: status 400, field `shiftId`. The refund names no shift, and its tender is cash or a cashier device makes it.\n- `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.\n- `E-400008`: status 400, field `note`. The reason is `other` and there is no note.\n- `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.\n- `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.\n- `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows: 50 in all, 10 of one tenant and 5 of one sign-in of the app. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600005`: status 404. The expense is not found. One of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-700001`: status 401. The email, the password or the code of a member of the Lumio staff is wrong, or the account is locked.\n- `E-700002`: status 400, field `token`. The set-up link is malformed, unknown, used, replaced or past its 24 hours.\n- `E-700003`: status 400, field `code`. The code does not belong to the latest secret of the set-up link, or its 30 seconds are over.\n- `E-700004`: status 404. The member of the Lumio staff is not found.\n- `E-700005`: status 409. The change would leave the console without an Owner who has finished the set-up.\n- `E-700006`: status 409, field `email`. A member of the Lumio staff with this email exists.\n- `E-700007`: status 404. The role of the Lumio staff is not found.\n- `E-700008`: status 409, field `name`. A role of the Lumio staff with this name exists, ignoring letter case.\n- `E-700009`: status 409. A member of the Lumio staff has the role, so it cannot be deleted.\n- `E-700010`: status 403. The Owner role of the Lumio staff cannot be changed or deleted.\n- `E-700011`: status 404. The tenant is not found. A deleted tenant is not found either.\n- `E-700012`: status 404. The invoice is not found. An invoice of a deleted tenant is not found either.\n- `E-700013`: status 409. The invoice is already paid.\n- `E-700014`: status 409, field `total`. The total of the invoice is not the total that was sent. Nothing is paid.\n- `E-700015`: status 400, field `paidOn`. The date is after today in WIB.\n- `E-700016`: status 400, field `paidOn`. The date is before the WIB date the invoice was issued.\n- `E-700017`: status 409. The date gives a period that has already ended. Nothing is paid.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now, a statement ran past its time limit, or the request was stopped to end a deadlock. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, does not match the schema of the operation, breaks a rule of one field, or is JSON that took more than 30 seconds to arrive, except on `pushOperations`. `field` names the field, or is `_root` when the body as a whole is refused.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget is used up: one of the client, or one of the whole service where the operation says so. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range. `field` names the parameter, or is `_root` when the query cannot be read as a whole.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values, or an option of a modifier group has the `id` of an option of another group, and `field` names it. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired. Also a cashier device whose `x-lumio-staff` header is missing or does not fit, on an operation that needs the staff member.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-110017`: status 400, field `turnstileToken`. The Turnstile token is missing, too long, not valid, expired or used already. Get a new token from the widget and send the request again.\n- `E-120001`: status 403. A billing operation is called with a bearer token or a device credential. Billing is for the web back office only.\n- `E-120002`: status 404. The invoice is not found. An invoice of another tenant is not found either.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks. A cashier device gets it too when it gives a profile with a back-office account a new role or deactivates it.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role, works in all outlets and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, the field that is wrong. A value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet of the device are not told apart from a wrong PIN.\n- `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.\n- `E-160007`: status 403. The staff member that a device names in `x-lumio-staff` is unknown, deactivated, without a PIN or not in the outlet of the device. The causes are not told apart. `createRefund` answers it when the PIN was right and the profile stopped being active in that outlet before the refund was written.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`, or field `categoryName` of a row that `importItems` skipped. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group, item or ingredient that the body names does not exist, the ingredient is not an ingredient, or the item is not sold as goods.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up, or as many uploads as the service allows are in progress: 8 in all, 6 of one tenant and 4 of one user. Only the last one sends the `Retry-After` header with the whole seconds to wait. Nothing is stored. Retry later.\n- `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet where `getStockLevel` asks for it, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.\n- `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.\n- `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.\n- `E-220004`: status 400, the field names which. A unit cost is negative.\n- `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.\n- `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.\n- `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400002`: status 404. The refund is not found. A refund of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.\n- `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.\n- `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.\n- `E-400006`: status 400, field `shiftId`. The refund names no shift, and its tender is cash or a cashier device makes it.\n- `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.\n- `E-400008`: status 400, field `note`. The reason is `other` and there is no note.\n- `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.\n- `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.\n- `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows: 50 in all, 10 of one tenant and 5 of one sign-in of the app. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600005`: status 404. The expense is not found. One of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-700001`: status 401. The email, the password or the code of a member of the Lumio staff is wrong, or the account is locked.\n- `E-700002`: status 400, field `token`. The set-up link is malformed, unknown, used, replaced or past its 24 hours.\n- `E-700003`: status 400, field `code`. The code does not belong to the latest secret of the set-up link, or its 30 seconds are over.\n- `E-700004`: status 404. The member of the Lumio staff is not found.\n- `E-700005`: status 409. The change would leave the console without an Owner who has finished the set-up.\n- `E-700006`: status 409, field `email`. A member of the Lumio staff with this email exists.\n- `E-700007`: status 404. The role of the Lumio staff is not found.\n- `E-700008`: status 409, field `name`. A role of the Lumio staff with this name exists, ignoring letter case.\n- `E-700009`: status 409. A member of the Lumio staff has the role, so it cannot be deleted.\n- `E-700010`: status 403. The Owner role of the Lumio staff cannot be changed or deleted.\n- `E-700011`: status 404. The tenant is not found. A deleted tenant is not found either.\n- `E-700012`: status 404. The invoice is not found. An invoice of a deleted tenant is not found either.\n- `E-700013`: status 409. The invoice is already paid.\n- `E-700014`: status 409, field `total`. The total of the invoice is not the total that was sent. Nothing is paid.\n- `E-700015`: status 400, field `paidOn`. The date is after today in WIB.\n- `E-700016`: status 400, field `paidOn`. The date is before the WIB date the invoice was issued.\n- `E-700017`: status 409. The date gives a period that has already ended. Nothing is paid.\n- `E-700018`: status 409, field `shownPermissions`. The permissions of the role are not the ones that were sent as shown. Nothing is changed.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -41736,7 +41807,8 @@
               "E-700014",
               "E-700015",
               "E-700016",
-              "E-700017"
+              "E-700017",
+              "E-700018"
             ],
             "examples": [
               "E-100002"
@@ -46149,6 +46221,7 @@
           "name",
           "address",
           "phone",
+          "receiptPrefix",
           "legalEntityId",
           "timeZone",
           "businessDayCutoff",
@@ -46254,6 +46327,19 @@
             ],
             "maxLength": 32,
             "minLength": 1
+          },
+          "receiptPrefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The front part of the receipt numbers of the outlet, as in `FUTURA-A-000001`. Not unique. Null means the till makes it.",
+            "examples": [
+              "FUTURA"
+            ],
+            "maxLength": 12,
+            "minLength": 1,
+            "pattern": "^[A-Z0-9]+([-/.][A-Z0-9]+)*$"
           },
           "timeZone": {
             "type": "string",
@@ -46552,6 +46638,7 @@
                 "name": "Kedai Pusat",
                 "address": "Jl. Pahlawan No. 12, Samarinda",
                 "phone": "0541 123456",
+                "receiptPrefix": "FUTURA",
                 "legalEntityId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca2",
                 "timeZone": "Asia/Makassar",
                 "businessDayCutoff": "04:00",
@@ -46763,6 +46850,7 @@
                   "name": "Kedai Pusat",
                   "address": "Jl. Pahlawan No. 12, Samarinda",
                   "phone": "0541 123456",
+                  "receiptPrefix": "FUTURA",
                   "legalEntityId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca2",
                   "timeZone": "Asia/Makassar",
                   "businessDayCutoff": "04:00",
@@ -46874,6 +46962,19 @@
             ],
             "maxLength": 32,
             "minLength": 1
+          },
+          "receiptPrefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "New front part of the receipt numbers: 1 to 12 letters `A` to `Z` and digits, with single `-`, `/` or `.` between them. Small letters are stored as capitals. Null clears it.",
+            "examples": [
+              "FUTURA"
+            ],
+            "maxLength": 12,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9]+([-/.][A-Za-z0-9]+)*$"
           },
           "timeZone": {
             "type": "string",
@@ -48975,6 +49076,23 @@
               "$ref": "#/components/schemas/PlatformPermission"
             },
             "description": "The whole new list, none twice. It replaces the old one.",
+            "examples": [
+              [
+                "invoices.view",
+                "invoices.mark-paid"
+              ]
+            ],
+            "uniqueItems": true
+          },
+          "shownPermissions": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/PlatformPermission"
+            },
+            "description": "The permissions of the role that the person saw when they made the change, in any order. When they are not those of the role any more, `permissions` is refused. Absent, the last change wins.",
             "examples": [
               [
                 "invoices.view",

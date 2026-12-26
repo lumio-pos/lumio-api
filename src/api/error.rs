@@ -123,7 +123,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.
 /// - `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.
 /// - `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.
-/// - `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.
+/// - `E-210019`: status 503. The photo storage cannot take the file now, or is not set up, or as many uploads as the service allows are in progress: 8 in all, 6 of one tenant and 4 of one user. Only the last one sends the `Retry-After` header with the whole seconds to wait. Nothing is stored. Retry later.
 /// - `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet where `getStockLevel` asks for it, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.
 /// - `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.
 /// - `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.
@@ -160,6 +160,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-700015`: status 400, field `paidOn`. The date is after today in WIB.
 /// - `E-700016`: status 400, field `paidOn`. The date is before the WIB date the invoice was issued.
 /// - `E-700017`: status 409. The date gives a period that has already ended. Nothing is paid.
+/// - `E-700018`: status 409, field `shownPermissions`. The permissions of the role are not the ones that were sent as shown. Nothing is changed.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -403,6 +404,8 @@ pub enum ApiError {
     PaidOnBeforeIssue,
     #[serde(rename = "E-700017")]
     PaidPeriodOver,
+    #[serde(rename = "E-700018")]
+    PlatformRolePermissionsChanged,
 }
 
 /// One reason the request failed.
@@ -840,6 +843,10 @@ impl ApiError {
                 StatusCode::CONFLICT,
                 "The date of the transfer gives a period that has already ended.",
             ),
+            Self::PlatformRolePermissionsChanged => (
+                StatusCode::CONFLICT,
+                "The permissions of the role have changed since they were shown. Read the role again.",
+            ),
         };
         (status, self.body(Cow::Borrowed(message)))
     }
@@ -894,6 +901,7 @@ impl ApiError {
             Self::PlatformRoleNameTaken => "name",
             Self::InvoiceTotalChanged => "total",
             Self::PaidOnInFuture | Self::PaidOnBeforeIssue => "paidOn",
+            Self::PlatformRolePermissionsChanged => "shownPermissions",
             _ => ROOT_FIELD,
         }
     }
@@ -971,6 +979,11 @@ pub(super) fn export_busy(wait: Duration) -> Response {
 // The 503 of an owner dashboard stream that found every place taken.
 pub(super) fn dashboard_streams_full(wait: Duration) -> Response {
     busy(ApiError::DashboardStreamsFull, wait)
+}
+
+// The 503 of a photo upload that found every place taken.
+pub(super) fn photo_uploads_full(wait: Duration) -> Response {
+    busy(ApiError::PhotoStorageUnavailable, wait)
 }
 
 fn busy(error: ApiError, wait: Duration) -> Response {
@@ -1215,7 +1228,7 @@ fn retry_after_header() -> HeaderBuilder {
 }
 
 // The header of a 503 that says to wait, which has no `meta.retryAfterSeconds`.
-fn busy_retry_after_header(code: &str) -> HeaderBuilder {
+pub(super) fn busy_retry_after_header(code: &str) -> HeaderBuilder {
     HeaderBuilder::new()
         .description(Some(format!(
             "Only with `{code}`. Whole seconds to wait before the same request can pass, at least 1."

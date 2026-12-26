@@ -13,7 +13,7 @@ use crate::common::{
     },
     fixture::{Fixture, column, commit_later, commit_once_waiting, created, id, ok},
     is_token, key_der, out_of_scope, post_json, request, run, send, sign_up,
-    sync::{op, statuses, till_shop},
+    sync::{bill, cash_id, op, statuses, till_shop},
     until_waiting,
 };
 
@@ -376,7 +376,7 @@ async fn a_code_for_a_device_enrols_it_again_with_a_new_key_and_epoch() {
     invalid_proof(&f.refresh(&first.refresh, &old_proof).await);
     ok(&f.refresh_with(&KEY_B, &again).await);
 
-    // A device that moves takes the first free letter of the other outlet.
+    // A device that moves takes a letter of the other outlet as a new device does.
     let held = f.enrolled(&owner, 2, &KEY_A).await;
     assert_eq!(held.letter, "A");
     let code = f.code(&owner, 2, Some(&second.device)).await;
@@ -384,9 +384,9 @@ async fn a_code_for_a_device_enrols_it_again_with_a_new_key_and_epoch() {
     assert_eq!(moved["device"]["outletId"], id(2));
     assert_eq!(moved["device"]["deviceLetter"], "B");
     assert_eq!(moved["outletName"], "Kedai 2");
-    // Its old letter is free again.
+    // Its old letter is not used again, because the numbers it printed there start with it.
     let third = f.enrolled(&owner, 1, &KEY_B).await;
-    assert_eq!(third.letter, "B");
+    assert_eq!(third.letter, "C");
 
     // The audit entry of a move keeps the letter the device had.
     let code = f.code(&owner, 1, Some(&held.device)).await;
@@ -396,7 +396,14 @@ async fn a_code_for_a_device_enrols_it_again_with_a_new_key_and_epoch() {
         before,
         Some(json!({"outletId": id(2), "deviceLetter": "A"}))
     );
-    assert_eq!(after, Some(json!({"outletId": id(1), "deviceLetter": "C"})));
+    assert_eq!(after, Some(json!({"outletId": id(1), "deviceLetter": "D"})));
+
+    // A device that comes back gets the letter it had there, so moving does not use them up.
+    for (outlet, letter) in [(2, "A"), (1, "D")] {
+        let code = f.code(&owner, outlet, Some(&held.device)).await;
+        let back = created(&f.enrol(&code, &KEY_A, Some(&held.device)).await).clone();
+        assert_eq!(back["device"]["deviceLetter"], letter);
+    }
 
     // A revoked device is not enrolled again, and a code made before the revoke dies with it.
     let before_revoke = f.code(&owner, 1, Some(&first.device)).await;
@@ -443,7 +450,44 @@ async fn a_till_that_sends_its_live_id_needs_a_code_made_for_it() {
 }
 
 #[tokio::test]
-async fn the_27th_device_of_an_outlet_gets_e_170006_and_a_revoked_letter_is_free() {
+async fn a_new_till_gets_a_letter_that_no_till_of_the_outlet_had_while_there_is_one() {
+    let (mut f, owner, first, ctx) = till_shop(&["Kedai 1", "Kedai 2"]).await;
+    let cash = cash_id(&mut f).await;
+    let sold = [ctx.open(1, 1, 0), ctx.sale(2, bill(&ctx, &cash, 1, 1))];
+    assert_eq!(statuses(&f.push(&first, &sold, 0).await), ["applied"; 2]);
+    ok(&f.revoke(&first.device.device, &owner).await);
+
+    let second = f.enrolled(&owner, 1, &KEY_B).await;
+    assert_eq!(second.letter, "B");
+    ok(&f.revoke(&second.device, &owner).await);
+    // Another outlet starts with its own letters.
+    assert_eq!(f.enrolled(&owner, 2, &KEY_B).await.letter, "A");
+
+    f.add_devices(
+        1,
+        &[
+            "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
+            "T", "U", "V", "W", "X", "Y", "Z",
+        ],
+    )
+    .await;
+    // C was given out the longest ago, and it is still in use.
+    f.run(
+        "update device set enrolled_at = now() - interval '1 year' where device_letter = 'C';
+         update device set revoked_at = now() where device_letter = 'D'",
+    )
+    .await;
+    // All 26 were used. The letters of the tills that are gone come back, those without a sale
+    // first, and of these the one that was given out the longest ago.
+    for letter in ["B", "D", "A"] {
+        assert_eq!(f.enrolled(&owner, 1, &KEY_B).await.letter, letter);
+    }
+    let reply = f.post(&codes_path(1), &owner, &json!({})).await;
+    assert_error(&reply, StatusCode::CONFLICT, "E-170006", "_root");
+}
+
+#[tokio::test]
+async fn the_27th_device_of_an_outlet_gets_e_170006_until_one_is_revoked() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
@@ -1483,13 +1527,13 @@ async fn a_revoke_keeps_the_credential_and_ends_the_codes_of_the_device() {
     ok(&f.refresh_with(&KEY_A, &device).await);
 
     // The code that was made for the device is ended and answers like any dead code, while the
-    // code for a new device is untouched and takes the letter that the revoke freed.
+    // code for a new device is untouched and gives another letter.
     invalid_code(&f.enrol(&for_device, &KEY_B, Some(&device.device)).await);
     assert!(f.code_is_ended(&for_device).await);
     assert_eq!(f.attempts(&for_device).await, 0);
     assert!(!f.code_is_ended(&for_new).await);
     let new = Enrolled::of(&f.enrol(&for_new, &KEY_B, None).await);
-    assert_eq!(new.letter, "A");
+    assert_eq!(new.letter, "B");
     assert_ne!(new.device, device.device);
 }
 

@@ -57,7 +57,10 @@ fn tenant_writes(first: u32) -> [Call; 4] {
 
 // Every change that a till makes of an outlet. It accepts the cash tender alone after them.
 fn outlet_writes(outlet: u32, cash: &str) -> [Call; 4] {
-    let shop = json!({"name": "Kedai Pagi", "address": "Jl. Mawar 1", "phone": "0541 123456"});
+    let shop = json!({
+        "name": "Kedai Pagi", "address": "Jl. Mawar 1", "phone": "0541 123456",
+        "receiptPrefix": "pagi",
+    });
     let receipt = json!({
         "headerText": "Selamat pagi", "footerText": null, "paperWidth": "mm80",
         "orderTicketEnabled": false,
@@ -238,6 +241,7 @@ async fn a_manager_changes_settings_on_a_till_and_every_record_names_the_person_
     let outlet = of("outlet");
     assert_eq!(outlet["name"], "Kedai Pagi");
     assert_eq!(outlet["address"], "Jl. Mawar 1");
+    assert_eq!(outlet["receiptPrefix"], "PAGI");
     assert_eq!(outlet["pbjtRate"], "7.5");
     assert_eq!(outlet["paperWidth"], "mm80");
     assert_eq!(column(&outlet["tenders"], "id"), [cash.as_str()]);

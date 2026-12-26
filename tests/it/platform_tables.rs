@@ -2,13 +2,16 @@
 // through the built binary, the purge of the log and the end of all access after a restore. The
 // rights on the tables are checked in `operator.rs` and `database.rs`.
 
-use std::process::{Command, Output, Stdio};
+use std::{
+    process::{Command, Output, Stdio},
+    time::Duration,
+};
 
 use lumio_api::Runner;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-use crate::common::{TestDb, is_token, platform::CONSOLE_ORIGIN, run, scalar, until_waiting};
+use crate::common::{TestDb, is_token, platform::CONSOLE_ORIGIN, run, scalar};
 
 const EMAIL: &str = "budi@lumio.test";
 const STAFF: &str = "Rina Operator";
@@ -222,18 +225,23 @@ async fn a_change_of_an_owner_waits_for_the_lock_of_the_owner_role() {
         "begin; select from platform_role where is_owner for no key update",
     )
     .await;
-    let command = owner_link(&test_db, EMAIL, "Budi")
+    let mut command = owner_link(&test_db, EMAIL, "Budi")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    until_waiting(&mut superuser, 1).await;
-    let waiting = "select application_name from pg_stat_activity
-         where wait_event_type = 'Lock' and datname = current_database()";
-    assert_eq!(
-        scalar::<String>(&mut superuser, waiting).await,
-        "lumio-admin"
-    );
+    let waiting = "select exists (select from pg_stat_activity
+         where application_name = 'lumio-admin' and wait_event_type = 'Lock'
+               and datname = current_database())";
+    // Not `until_waiting`: its 4 s are too short for a program that has to start and may take 5 s
+    // to connect. No deadline is needed, because the command gives up by itself.
+    while !scalar::<bool>(&mut superuser, waiting).await {
+        if command.try_wait().unwrap().is_some() {
+            let output = command.wait_with_output().unwrap();
+            panic!("the command ended and was not seen to wait for the lock: {output:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     run(&mut held, "commit").await;
     token_of(&command.wait_with_output().unwrap());
 }

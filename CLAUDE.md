@@ -87,7 +87,7 @@ Decided on 23 December 2026:
 - Net profit is gross profit less the cash records with the reason `expense` and the costs entered in the web back office (LUM-129).
 - Lumio staff get a console of their own for shops, billing and support (LUM-153). Its first slice is built next: the sign-in and the roles of the staff, the list of shops, the invoices and marking one paid. The contract is `docs/contract/platform.md`.
 - The console has a repository of its own, `lumio-console`, and is served at `console.lumiopos.com`. That repository is public, because GitHub Actions is free for public repositories (LUM-153).
-- Every staff member of Lumio signs in to the console with a second factor (LUM-153).
+- Every staff member of Lumio signs in to the console with two factors (LUM-153). A passkey that checks the person counts as both ("Decided on 25 December 2026").
 - Owner is the only built-in role of the console. The Owner makes every other role and picks what it may do. Managing staff and roles stays with the Owner role and cannot be given to another one (LUM-153).
 - Lumio staff see the sales of a shop only after the shop allows it. This binds the Owner of the console too (LUM-153).
 - The log of what Lumio staff do is kept for 3 years (LUM-153).
@@ -102,6 +102,16 @@ Decided on 24 December 2026:
 - A cashier may type the fee of a service. The price of the item is the first proposal. This changes the fee of 23 December. Decided by the owner (LUM-288).
 - The desktop cashier records stock and changes products, staff and settings, by the role of the person who is signed in (LUM-288). Settled by the session (LUM-294): a till proves the person with a signature of its key, the person works only in the outlet of the till there, and nobody manages roles on a till.
 - Two shops start on 1 January 2027 with the desktop cashier, a coffee shop and a retail shop (LUM-290).
+
+Decided on 25 December 2026:
+
+- The console of Lumio staff has no password (LUM-361, not built yet). A passkey alone is a complete sign-in. A code by email, Google and Apple are first steps that always need a second one, an authenticator app or a passkey. Apple comes last. This changes the sign-in of 23 December. The contract is `docs/contract/platform.md`, "Sign-in without a password".
+
+Decided on 26 December 2026:
+
+- An owner can choose the front part of the receipt number for each outlet. The letter of the till and the counter stay as they are (LUM-394).
+- The API checks the passkeys of the console with the crate `webauthn-rs` (LUM-361). No independent audit of it was found, and the owner knows that.
+- A recovery code of the console stands in for the authenticator app only, never for a lost passkey (LUM-361). The owner gets back in with `lumio-admin owner-link`, and other staff get a new set-up link.
 
 ## Not decided
 

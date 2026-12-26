@@ -42,6 +42,7 @@ The business that holds the subscription. One per account in release 1 (`auth.md
 | `name` | string | required | 1 to 100 characters, no blank at either end, no control character | Name shown in every client. Not unique. |
 | `address` | string | nullable | 1 to 300 characters, as `name` | Street address, shown in the back office. A receipt prints `headerText` of the receipt settings, not this. `null` means none. |
 | `phone` | string | nullable | 1 to 32 characters, as `name` | Phone number as typed. `null` means none. |
+| `receiptPrefix` | string | nullable | 1 to 12 characters, pattern `^[A-Z0-9]+([-/.][A-Z0-9]+)*$` | The front part of the receipt numbers of the outlet, as in `FUTURA-A-000001`. Not unique: two outlets with the same one can have the same receipt number. `null`, as every outlet starts, means the till makes it. Owner decision of 26 December 2026 (LUM-394). |
 | `legalEntityId` | string, uuid | nullable | an existing legal entity of the tenant | The legal entity the outlet belongs to. `null` means none. |
 | `timeZone` | string, enum `OutletTimeZone` | required | | Zone that business dates are worked out in. |
 | `businessDayCutoff` | string | required | pattern `^([01][0-9]\|2[0-3]):[0-5][0-9]$`, default `00:00` | Local time at which a business date starts, in `timeZone`. A sale before it belongs to the previous date. |
@@ -71,7 +72,7 @@ Enum `OutletTimeZone`:
 
 ### OutletUpdate (request body)
 
-Any of these fields. A field that is absent stays as it is. `address`, `phone` and `legalEntityId` accept `null` to clear them.
+Any of these fields. A field that is absent stays as it is. `address`, `phone`, `receiptPrefix` and `legalEntityId` accept `null` to clear them.
 
 | Field | Type and format | Required / nullable | Constraints | Meaning |
 |---|---|---|---|---|
@@ -80,6 +81,7 @@ Any of these fields. A field that is absent stays as it is. `address`, `phone` a
 | `businessDayCutoff` | string | optional | as `Outlet.businessDayCutoff` | See `updateOutlet`. |
 | `address` | string | optional, nullable | as `Outlet.address` | |
 | `phone` | string | optional, nullable | as `Outlet.phone` | |
+| `receiptPrefix` | string | optional, nullable | as `Outlet.receiptPrefix`, small letters allowed | Small letters are stored as capitals. See `updateOutlet`. |
 | `legalEntityId` | string, uuid | optional, nullable | as `Outlet.legalEntityId` | |
 
 ### LegalEntity
@@ -95,19 +97,20 @@ Any of these fields. A field that is absent stays as it is. `address`, `phone` a
 
 ### DeviceOutletConfig, fields of this area
 
-`sync.md` defines `DeviceOutletConfig` as the body of the `outlet` pull entity and leaves these seven fields to this area. They are added to it. Proposal (O1.OUT, C124).
+`sync.md` defines `DeviceOutletConfig` as the body of the `outlet` pull entity and leaves these eight fields to this area. They are added to it. Proposal (O1.OUT, C124).
 
 | Field | Type and format | Required / nullable | Constraints | Meaning |
 |---|---|---|---|---|
 | `name` | string | required | as `Outlet.name` | Outlet name for the till header. |
 | `address` | string | nullable | as `Outlet.address` | Street address (LUM-298). |
 | `phone` | string | nullable | as `Outlet.phone` | Phone number (LUM-298). |
+| `receiptPrefix` | string | nullable | as `Outlet.receiptPrefix` | The front part of the receipt numbers (`sync.md`, `SaleCreatePayload.receiptNumber`). `null`, or an API that does not send it yet, means the till makes it. |
 | `timeZone` | string, enum `OutletTimeZone` | required | | The latest saved value, for display. The server works out every business date at ingest, so the till never does. |
 | `businessDayCutoff` | string | required | as `Outlet.businessDayCutoff` | The latest saved value. The till uses it only to restart its daily order sequence. |
 | `businessDayEffectiveFrom` | string, date-time | nullable | | As `Outlet.businessDayEffectiveFrom`. Before this instant the till keeps the values it held. |
 | `deviceLetter` | string | required | one letter `A` to `Z` | The letter of the pulling device, which starts its order numbers (`sync.md`, `SaleCreatePayload.orderNumber`). The server fills it from the device row when it builds the body for that device. It is not part of the shared outlet record and does not change inside one `deviceEpoch` (`devices.md`). |
 
-The first build of `pullChanges` (LUM-48) sent these fields without `address` and `phone`, and no other: `pbjtRate`, `isTaxInclusive`, the receipt texts, `paperWidth`, `orderTicketEnabled`, `tenders` and `printers` of `sync.md`, `DeviceOutletConfig` join the body in the issue of the area that owns each, with the bump of the cursor prefix that `sync.md` describes, so a device that holds an older body downloads it again. Settled by the session on 20 December 2026 (LUM-48). `pbjtRate`, `isTaxInclusive` and `tenders` are built (LUM-50, `sync.md`, "Cursor text"), and so are the receipt texts, `paperWidth`, `orderTicketEnabled` and `printers` (LUM-52), so the body now holds all of them. A schedule change that is still waiting is sent as its new values with `businessDayEffectiveFrom`, because the till uses the cut-off only to restart its order sequence.
+The first build of `pullChanges` (LUM-48) sent these fields without `address`, `phone` and `receiptPrefix`, and no other: `pbjtRate`, `isTaxInclusive`, the receipt texts, `paperWidth`, `orderTicketEnabled`, `tenders` and `printers` of `sync.md`, `DeviceOutletConfig` join the body in the issue of the area that owns each, with the bump of the cursor prefix that `sync.md` describes, so a device that holds an older body downloads it again. Settled by the session on 20 December 2026 (LUM-48). `pbjtRate`, `isTaxInclusive` and `tenders` are built (LUM-50, `sync.md`, "Cursor text"), and so are the receipt texts, `paperWidth`, `orderTicketEnabled` and `printers` (LUM-52), so the body now holds all of them. A schedule change that is still waiting is sent as its new values with `businessDayEffectiveFrom`, because the till uses the cut-off only to restart its order sequence.
 
 ## Operations
 
@@ -178,7 +181,8 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `outletId`. Body `OutletUpdate`.
 - Response: 200, `result` is `Outlet`.
 - Errors: 403 `E-180002`. 403 `tenant_read_only`. 404 `E-180001`. 409 `E-180004`. A `legalEntityId` that does not exist is `invalid_body` on that field.
-- Rules: a change to `timeZone` or `businessDayCutoff` takes effect at T2. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. Between T1 and T2 the old values stay, so a business date around the change can be shorter or longer than 24 hours. Until then `businessDayEffectiveFrom` holds T2. A second change before it replaces the first. A sale, refund or shift whose instant is before it keeps the earlier values for its business date, even when it syncs later. The business date of a stored record never changes (team item 21). A change whose first new business date would be earlier than the date running just before T2 is refused as `invalid_body` on `businessDayCutoff`. That happens only when a move to a zone further west comes with a cut-off late in the evening, and it can be made in two steps: the zone, then the cut-off after its T2. Settled by the session on 19 December 2026 (C124). A till changes only `name`, `address` and `phone`: `legalEntityId`, `timeZone` or `businessDayCutoff` in its body, also as `null`, is `E-100005` on that field.
+- Rules: a change to `timeZone` or `businessDayCutoff` takes effect at T2. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. Between T1 and T2 the old values stay, so a business date around the change can be shorter or longer than 24 hours. Until then `businessDayEffectiveFrom` holds T2. A second change before it replaces the first. A sale, refund or shift whose instant is before it keeps the earlier values for its business date, even when it syncs later. The business date of a stored record never changes (team item 21). A change whose first new business date would be earlier than the date running just before T2 is refused as `invalid_body` on `businessDayCutoff`. That happens only when a move to a zone further west comes with a cut-off late in the evening, and it can be made in two steps: the zone, then the cut-off after its T2. Settled by the session on 19 December 2026 (C124). A till does not change `legalEntityId`, `timeZone` or `businessDayCutoff`: one of them in its body, also as `null`, is `E-100005` on that field.
+- A new `receiptPrefix` reaches the tills of the outlet at their next pull, and until then they write the old one. Stored sales keep their receipt number, and the counter of a till goes on. Nobody can change the letter or the counter, because tills number without a connection (LUM-394).
 - Status: Decided for the cut-off rule (PRD LUM-A-34). Proposal for the time zone (C124).
 
 ### archiveOutlet
