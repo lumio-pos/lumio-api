@@ -55,7 +55,8 @@ proof() {
         printf "%s.%s" "$input" "$(printf "$(sed "s/../\\\\x&/g" <<<"$numbers")" | encode)"' _ "$1"
 }
 
-# enrol <outlet id> <name>: a new till with a new key. Sets TILL to the answer and ACCESS to its token.
+# enrol <outlet id> <name>: a new till with a new key. Sets TILL to the answer, DEVICE to its id and
+# ACCESS to its token.
 enrol() {
     local code key signed body
     key=$(docker exec "$CONTAINER" bash -c 'openssl ecparam -name prime256v1 -genkey -noout -out /tmp/till.key &&
@@ -74,10 +75,10 @@ enrol() {
 # sell <number of the till> <front part of the receipt number> <sales of a quiet day> <cashier id>
 # <manager id>: pushes the last 28 days of the till.
 sell() {
-    local body till
-    till=$(jq -c --argjson number "$1" --arg prefix "$2" --arg cashier "$4" --arg manager "$5" '{number: $number,
+    local body who
+    who=$(jq -c --argjson number "$1" --arg prefix "$2" --arg cashier "$4" --arg manager "$5" '{number: $number,
         prefix: $prefix, letter: .device.deviceLetter, epoch: .deviceEpoch, cashier: $cashier, manager: $manager}' <<<"$TILL")
-    jq -c -f "$ROOT/dev/till.jq" --argjson now "$NOW" --argjson days 28 --argjson count "$3" --argjson till "$till" \
+    jq -c -f "$ROOT/dev/till.jq" --argjson now "$NOW" --argjson count "$3" --argjson till "$who" \
         <<<"$CATALOGUE" >"$DIR/push"
     while IFS= read -r body; do
         till POST /sync/push "$body"
@@ -100,7 +101,7 @@ stock_record() {
 make_shop() {
     local outlet branch tenders name kind shelf price cost barcode order
     local drinks food daily coffee services beans milk sugar cup size extras noodles
-    local cashier manager branch_cashier branch_manager id hash lines sale STAFF_PROOF=''
+    local cashier manager branch_cashier branch_manager items groups threshold id hash lines sale STAFF_PROOF=''
     NOW=$(date +%s)
 
     api POST /auth/sign-up/email "{\"email\":\"$EMAIL\"}"
@@ -109,7 +110,9 @@ make_shop() {
     api POST /auth/verify-email "{\"email\":\"$EMAIL\",\"code\":\"000000\",\"password\":\"$PASSWORD\",\"businessName\":\"Toko Demo\"}"
     sign_in
 
-    create /outlets '{name: "Outlet Pusat", timeZone: "Asia/Jakarta", address: "Jalan Contoh 1, Jakarta", phone: "021 0000000"}'
+    create /legal-entities '{name: "PT Toko Demo"}'
+    create /outlets '{name: "Outlet Pusat", timeZone: "Asia/Jakarta", address: "Jalan Contoh 1, Jakarta", phone: "021 0000000",
+        legalEntityId: $entity}' --arg entity "$ID"
     outlet=$ID
     api PATCH "/outlets/$outlet" '{"receiptPrefix":"PUSAT"}'
     api PUT "/outlets/$outlet/receipt-settings" \
@@ -225,12 +228,14 @@ LIST
         buyQuantity: 2, getQuantity: 1, itemIds: [$item]}' --arg item "$noodles"
 
     api GET '/items?pageSize=200'
-    CATALOGUE=$BODY
-    for id in modifier-groups tenders discounts; do
-        api GET "/$id"
-        CATALOGUE=$(printf '%s\n' "$CATALOGUE" "$BODY" | jq -sc --arg name "$id" '.[0] + {($name): .[1].result}')
-    done
-    CATALOGUE=$(jq -c '{items: .result, groups: .["modifier-groups"], tenders, discounts}' <<<"$CATALOGUE")
+    items=$BODY
+    api GET /modifier-groups
+    groups=$BODY
+    api GET /tenders
+    tenders=$BODY
+    api GET /discounts
+    CATALOGUE=$(printf '%s\n' "$items" "$groups" "$tenders" "$BODY" |
+        jq -sc '{items: .[0].result, groups: .[1].result, tenders: .[2].result, discounts: .[3].result}')
 
     enrol "$outlet" "Tablet Lama"
     api POST "/devices/$DEVICE/revoke"
@@ -252,9 +257,9 @@ LIST
     stock_record waste-entries 2 '{itemId: item("Susu UHT Cokelat 250 ml"), quantity: "3", reason: "expired"}'
     stock_record stock-adjustments 4 '{itemId: item("Biskuit Kelapa"), quantityDelta: "-2", reason: "correction", note: "Salah catat"}'
 
-    while IFS='|' read -r name order; do
+    while IFS='|' read -r name threshold; do
         id=$(jq -r --arg name "$name" '.items[] | select(.name == $name) | .id' <<<"$CATALOGUE")
-        api PUT "/outlets/$outlet/stock-levels/$id/low-stock-threshold" "{\"lowStockThreshold\":\"$order\"}"
+        api PUT "/outlets/$outlet/stock-levels/$id/low-stock-threshold" "{\"lowStockThreshold\":\"$threshold\"}"
     done <<LIST
 Minuman Isotonik 500 ml|20
 Mi Instan Goreng|30

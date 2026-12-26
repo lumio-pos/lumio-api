@@ -1,11 +1,12 @@
 # Writes what one till of the demo shop did in the last days, as the bodies of POST /sync/push, one a
 # line. The same arguments give the same sales, so two shops differ only in their dates.
 # Input: the items, groups, tenders and discounts of the shop. Arguments: now (seconds since 1970),
-# days, count (sales of a quiet day) and till (number, letter, prefix, epoch, cashier, manager).
+# count (sales of a quiet day) and till (number, letter, prefix, epoch, cashier, manager).
 
 . as $shop
 # The outlets of the demo are in Jakarta, which has no summer time.
 | 25200 as $zone
+| 28 as $days
 | ($shop.items | map({key: .name, value: .}) | from_entries) as $items
 | ([$shop.groups[] as $group | $group.options[] | {key: .name, value: (. + {group: $group.id})}] | from_entries) as $options
 | ($shop.tenders | map({key: .kind, value: .}) | from_entries) as $tenders
@@ -138,12 +139,14 @@
               createdByStaffId: $till.cashier}};
 
   # The shift of a day and all that happened in it, in the order of time. The shift of today is
-  # open, and it began 2 hours ago when the shop is made early in the morning.
+  # open. When the shop is made early in the morning it began 2 hours ago, but not before midnight,
+  # and it has only the sales that there was time for.
   def shift($day; $count; $before):
       (((($now + $zone) / 86400 | floor) - ($days - 1 - $day)) * 86400 - $zone) as $midnight
       | ($day == $days - 1) as $today
-      | (if $today then [$midnight + 28800, $now - 7200] | min else $midnight + 28800 end) as $opened
-      | (if $today then $now - 60 else $midnight + 75600 end) as $closed
+      | (if $today then [$midnight + 28800, ([$midnight, $now - 7200] | max)] | min else $midnight + 28800 end) as $opened
+      | (if $today then [$opened, $now - 60] | max else $midnight + 75600 end) as $closed
+      | ([$count, (($closed - $opened) / 300 | floor)] | min) as $count
       | id(2; $day + 1) as $shift
       | (($closed - $opened) / ($count + 1) | floor) as $step
       | [range(1; $count + 1) | {nth: ., n: ($before + .), at: ($opened + $step * .)}
@@ -160,7 +163,7 @@
           | refund(.sale; .slot; $day) as $refund
           | {at: (.at + 240), type: "refund.create", field: "refundCreate", body: $refund,
              cash: (if $refund.kind == "cash" then -($refund.lines | map(.amount) | add) else 0 end)}),
-         (cash_records($day) | to_entries[]
+         (cash_records($day) | map(select(.[0] <= $count)) | to_entries[]
           | cash_record($shift; $opened + $step * .value[0] + 120; ($before + .key + 1) * 10 + 1; .value[1]; .value[2]; .value[3]; .value[4]))]
       | sort_by(.at)
       | (500000 + (map(.cash) | add)) as $expected
