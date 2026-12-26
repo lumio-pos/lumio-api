@@ -12,8 +12,8 @@ const BATCH: i32 = 1000;
 
 // The functions are in the migrations 20261220000003_job_purge_functions.sql,
 // 20261220000004_sync_changes.sql, 20261220000023_push_alerts.sql,
-// 20261224700001_create_platform_tables.sql and 20261226000002_add_platform_email_sign_in.sql. Password reset tokens are not here:
-// identity_request_reset deletes the expired ones.
+// 20261224700001_create_platform_tables.sql and 20261226000002_add_platform_email_sign_in.sql.
+// Password reset tokens are not here: identity_request_reset deletes the expired ones.
 pub(super) fn jobs() -> Vec<Job> {
     vec![
         job("purge_credentials", &["identity_purge_credential"]),

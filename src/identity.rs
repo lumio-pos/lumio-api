@@ -52,6 +52,8 @@ pub enum IdentityError {
     InvitationRefused,
     #[error("the email of the invitation has an account")]
     AccountExists,
+    #[error("no sign-in to the console is under way")]
+    PlatformSignInNotUnderWay,
     #[error(transparent)]
     Hash(#[from] HashError),
     #[error("the operating system gave no random bytes: {0}")]

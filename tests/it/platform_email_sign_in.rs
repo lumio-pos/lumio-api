@@ -10,13 +10,14 @@ use tokio::{io::AsyncReadExt, net::TcpListener};
 
 use crate::{
     common::{
-        Inbox, PASSWORD, Reply, assert_error, assert_ok,
+        Inbox, PASSWORD, Reply, SignedIn, assert_error, assert_ok,
         fixture::ok,
         is_token,
         platform::{
             CLEARED_SIGN_IN_COOKIE, COMPLETE_SIGN_IN, CONFIRM_EMAIL_SIGN_IN, CONSOLE_COOKIE,
             PLATFORM_SIGN_IN, Person, Platform, SIGN_IN_COOKIE, START_EMAIL_SIGN_IN,
-            console_cookie, cookies_set, post_on_console, post_with_cookie, read_session,
+            console_cookie, cookie_pair, cookies_set, emailed_code, post_on_console,
+            post_with_cookie, read_session,
         },
         run, scalar, send, stand_in, until_waiting,
     },
@@ -41,8 +42,7 @@ async fn code_for(inbox: &mut Inbox, person: &Person) -> String {
     assert_eq!(mail.subject, "Your code for the Lumio console");
     assert!(mail.text.contains("10 minutes"), "{}", mail.text);
     assert!(!mail.text.contains("http"), "{}", mail.text);
-    let (_, rest) = mail.text.split_once("console is ").unwrap();
-    rest[..12].to_owned()
+    emailed_code(&mail.text).to_owned()
 }
 
 async fn new_code(p: &Platform, inbox: &mut Inbox, person: &Person) -> String {
@@ -61,8 +61,7 @@ fn sign_in_cookie(reply: &Reply) -> String {
     let [cookie] = cookies_set(reply)[..] else {
         panic!("{:?}", cookies_set(reply));
     };
-    let (pair, _) = cookie.split_once(';').unwrap();
-    pair.to_owned()
+    cookie_pair(cookie).to_owned()
 }
 
 async fn first_step(p: &Platform, inbox: &mut Inbox, person: &Person) -> String {
@@ -140,15 +139,13 @@ async fn a_code_by_email_and_a_code_of_the_app_lead_to_a_session() {
     let right = person.phone.code(0);
     let reply = second_step(&p, &cookie, &right).await;
     assert_eq!(ok(&reply)["staffId"], person.id.to_string());
-    let session = cookies_set(&reply)[0];
-    let (session_pair, _) = session.split_once(';').unwrap();
-    let (_, session_token) = session_pair.split_once('=').unwrap();
-    assert_ne!(session_token, token);
+    let session = SignedIn::of(&reply);
+    assert_ne!(session.token, token);
     assert_eq!(
         cookies_set(&reply),
-        [&console_cookie(session_token), CLEARED_SIGN_IN_COOKIE]
+        [&console_cookie(&session.token), CLEARED_SIGN_IN_COOKIE]
     );
-    let read = send(&p.app, read_session(session_pair)).await;
+    let read = send(&p.app, read_session(&session.cookie)).await;
     assert_eq!(ok(&read)["csrfToken"], reply.body["result"]["csrfToken"]);
 
     assert_not_under_way(&second_step(&p, &cookie, &person.phone.code(1)).await);
@@ -289,7 +286,7 @@ async fn a_code_whose_email_was_refused_or_met_no_server_ends_and_a_minute_later
     let mut p = Platform::start().await;
     let role = p.owner_role().await;
     let person = p.person(role).await;
-    let (refusing, mut refused) = stand_in(StatusCode::INTERNAL_SERVER_ERROR, Duration::ZERO).await;
+    let (refusing, mut refused) = stand_in(StatusCode::TOO_MANY_REQUESTS, Duration::ZERO).await;
     // It takes the connection and never answers in TLS, so the connection is not made in time.
     let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let silent_url = format!("https://{}/emails", silent.local_addr().unwrap());
@@ -314,9 +311,8 @@ async fn a_code_whose_email_was_refused_or_met_no_server_ends_and_a_minute_later
     }
 
     let request = refused.recv().await.unwrap();
-    let text = request.body["text"].as_str().unwrap();
-    let (_, rest) = text.split_once("console is ").unwrap();
-    assert_refused(&confirm(&p, &person.email, &rest[..12]).await);
+    let code = emailed_code(request.body["text"].as_str().unwrap());
+    assert_refused(&confirm(&p, &person.email, code).await);
 
     let mut inbox = p.inbox().await;
     new_code(&p, &mut inbox, &person).await;
@@ -324,11 +320,13 @@ async fn a_code_whose_email_was_refused_or_met_no_server_ends_and_a_minute_later
 
 // The email may have gone out, so its code works and counts.
 #[tokio::test]
-async fn a_code_whose_email_got_no_answer_stays() {
+async fn a_code_whose_email_got_no_answer_or_a_5xx_stays() {
     let mut p = Platform::start().await;
     let role = p.owner_role().await;
     let late = p.person(role).await;
     let cut_off = p.person(role).await;
+    let failed = p.person(role).await;
+    let (failing, mut failures) = stand_in(StatusCode::BAD_GATEWAY, Duration::ZERO).await;
     let (slow, mut requests) = stand_in(StatusCode::OK, Duration::from_secs(300)).await;
     let breaking = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let breaking_url = format!("http://{}/emails", breaking.local_addr().unwrap());
@@ -341,14 +339,18 @@ async fn a_code_whose_email_got_no_answer_stays() {
     let (mut connection, _) = breaking.accept().await.unwrap();
     connection.read_u8().await.unwrap();
     drop(connection);
+    p.mail_to(&failing);
+    assert_ok(&ask(&p, &failed.email).await);
+    let answered = failures.recv().await.unwrap();
 
     // The whole timeout of a send is 10 s.
     tokio::time::sleep(Duration::from_secs(11)).await;
-    assert_eq!(scalar::<i64>(&mut p.superuser, CODES).await, 2);
+    assert_eq!(scalar::<i64>(&mut p.superuser, CODES).await, 3);
     assert_eq!(scalar::<i64>(&mut p.superuser, UNSENT).await, 0);
-    let text = request.body["text"].as_str().unwrap();
-    let (_, rest) = text.split_once("console is ").unwrap();
-    sign_in_cookie(&confirm(&p, &late.email, &rest[..12]).await);
+    for (person, request) in [(late, request), (failed, answered)] {
+        let code = emailed_code(request.body["text"].as_str().unwrap());
+        sign_in_cookie(&confirm(&p, &person.email, code).await);
+    }
 }
 
 // A code that no email holds would keep the next email away for 5 minutes.

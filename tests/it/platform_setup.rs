@@ -9,7 +9,8 @@ use crate::common::{
     from_peer, is_token,
     platform::{
         Authenticator, CLEARED_SIGN_IN_COOKIE, COMPLETE_SETUP, Invited, PLATFORM_SIGN_IN, Platform,
-        START_SETUP, console_cookie, cookies_set, get_with_cookie, post_on_console, read_session,
+        START_SETUP, console_cookie, cookie_pair, cookies_set, get_with_cookie, post_on_console,
+        read_session,
     },
     run, scalar, send,
 };
@@ -57,7 +58,7 @@ async fn a_link_leads_over_the_set_up_to_a_session() {
         panic!("{:?}", cookies_set(&reply));
     };
     assert_eq!(cleared, CLEARED_SIGN_IN_COOKIE);
-    let (cookie, _) = session.split_once(';').unwrap();
+    let cookie = cookie_pair(session);
     let (_, token) = cookie.split_once('=').unwrap();
     assert!(is_token(token));
     assert_eq!(session, console_cookie(token));
@@ -231,7 +232,7 @@ async fn a_set_up_without_a_password_gives_access_and_no_way_in_with_one() {
     let body = json!({"token": invited.token, "code": phone.code(0)});
     let reply = p.post(COMPLETE_SETUP, body).await;
     ok(&reply);
-    let (cookie, _) = cookies_set(&reply)[0].split_once(';').unwrap();
+    let cookie = cookie_pair(cookies_set(&reply)[0]);
     let staff = send(&p.app, get_with_cookie("/platform/staff", cookie)).await;
     assert_eq!(ok(&staff)[0]["hasAccess"], true);
     assert_eq!(ok(&staff)[0]["setupLinkExpiresAt"], Value::Null);

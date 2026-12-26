@@ -245,10 +245,14 @@ impl MailError {
         }
     }
 
-    /// Whether Resend cannot have taken the email. After a timeout or a broken connection it may
-    /// have.
+    /// Whether Resend cannot have taken the email. After a timeout, a broken connection or a 5xx,
+    /// which a proxy can give too, it may have.
     fn is_unsent(&self) -> bool {
-        matches!(self, Self::Status(_) | Self::Connect)
+        match self {
+            Self::Status(status) => status.is_client_error(),
+            Self::Connect => true,
+            Self::Timeout | Self::Request => false,
+        }
     }
 }
 
@@ -432,7 +436,7 @@ impl Mailer {
     }
 
     /// As `send` for a message in no pool, and runs `unsent` when the email did not go out: Resend
-    /// answered with an error, or no connection was made.
+    /// answered with a 4xx, or no connection was made.
     pub(crate) fn send_or(
         &self,
         message: Message,

@@ -238,6 +238,17 @@ pub fn cookies_set(reply: &Reply) -> Vec<&str> {
         .collect()
 }
 
+/// The pair of a `Set-Cookie`, as the browser sends it back.
+pub fn cookie_pair(set_cookie: &str) -> &str {
+    set_cookie.split_once(';').unwrap().0
+}
+
+/// The code in the text of a sign-in email.
+pub fn emailed_code(text: &str) -> &str {
+    let (_, rest) = text.split_once("console is ").unwrap();
+    &rest[..12]
+}
+
 pub fn read_session(cookie: &str) -> Request<Body> {
     get_with_cookie(GET_PLATFORM_SESSION, cookie)
 }

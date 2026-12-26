@@ -1536,6 +1536,7 @@ pub(super) fn identity_error(error: IdentityError) -> ApiError {
         IdentityError::RefreshTokenRefused => ApiError::InvalidRefreshToken,
         IdentityError::InvitationRefused => ApiError::InvalidInvitation,
         IdentityError::AccountExists => ApiError::AccountExists,
+        IdentityError::PlatformSignInNotUnderWay => ApiError::PlatformSignInNotUnderWay,
         IdentityError::Hash(HashError::Busy) => ApiError::TooManyPasswordChecks,
         IdentityError::Database(error) => database_error(error),
         error => {

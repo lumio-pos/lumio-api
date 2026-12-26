@@ -23,17 +23,14 @@ use crate::{
         envelope::{EmptySuccessBody, Meta, object_result, success_body},
         error::{
             ApiError, CrossSiteRequest, DatabaseUnavailable, Internal, PayloadTooLarge,
-            RateLimited, database_error, identity_error, response_examples, response_type,
+            RateLimited, identity_error, response_examples, response_type,
         },
         json::ApiJson,
         subscription::utc_text,
     },
     identity::{Email, IdentityError},
     mail::{Mailer, Message},
-    platform::{
-        Console, email_code,
-        sign_in::{self, SecondStepError},
-    },
+    platform::{Console, email_code, sign_in},
 };
 
 /// Request body of `startPlatformEmailSignIn`.
@@ -251,11 +248,7 @@ pub(super) async fn complete_platform_sign_in(
     let client_address = client_key(peer.ip(), &headers);
     let (token, session) = sign_in::complete(&console, &pending, &body.code, client_address)
         .await
-        .map_err(|error| match error {
-            SecondStepError::NotUnderWay => ApiError::PlatformSignInNotUnderWay,
-            SecondStepError::Database(error) => database_error(error),
-            SecondStepError::Identity(error) => identity_error(error),
-        })?
+        .map_err(identity_error)?
         .ok_or(ApiError::PlatformSignInRefused)?;
     Ok((
         cookie::start_console_session(&token)?,

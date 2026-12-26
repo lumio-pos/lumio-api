@@ -11,7 +11,6 @@ use sea_orm::{
 };
 use serde::Serialize;
 use serde_json::json;
-use thiserror::Error;
 
 use super::{
     Console,
@@ -82,16 +81,6 @@ pub(crate) async fn sign_in(
     }
 }
 
-#[derive(Debug, Error)]
-pub(crate) enum SecondStepError {
-    #[error("no sign-in is under way")]
-    NotUnderWay,
-    #[error(transparent)]
-    Database(#[from] DbErr),
-    #[error(transparent)]
-    Identity(#[from] IdentityError),
-}
-
 /// Checks the code of the person whose first step the token stands for and starts a session, or
 /// refuses with none. A wrong code leaves the pending sign-in and counts as in `sign_in`.
 pub(crate) async fn complete(
@@ -99,11 +88,11 @@ pub(crate) async fn complete(
     token: &SessionToken,
     code: &str,
     client_address: IpAddr,
-) -> Result<Option<(SessionToken, PlatformSession)>, SecondStepError> {
+) -> Result<Option<(SessionToken, PlatformSession)>, IdentityError> {
     let tx = console.database.begin().await?;
     let pending = pending_sign_in::find(&tx, token)
         .await?
-        .ok_or(SecondStepError::NotUnderWay)?;
+        .ok_or(IdentityError::PlatformSignInNotUnderWay)?;
     let person = lock_person(
         &tx,
         "id = $1 and totp_seed is not null",
@@ -112,7 +101,7 @@ pub(crate) async fn complete(
     .await?;
     // Another request with this cookie or a new set-up link can have ended it before the lock came.
     if pending_sign_in::find(&tx, token).await?.is_none() {
-        return Err(SecondStepError::NotUnderWay);
+        return Err(IdentityError::PlatformSignInNotUnderWay);
     }
     let factor = check_code(&tx, &console.key, person.as_ref(), code).await?;
     match (person, factor) {

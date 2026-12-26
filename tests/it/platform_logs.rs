@@ -6,7 +6,8 @@ use crate::common::{
     holds_token,
     platform::{
         Authenticator, COMPLETE_SETUP, COMPLETE_SIGN_IN, CONFIRM_EMAIL_SIGN_IN, PLATFORM_SIGN_IN,
-        Platform, START_EMAIL_SIGN_IN, START_SETUP, cookies_set, post_with_cookie,
+        Platform, START_EMAIL_SIGN_IN, START_SETUP, cookie_pair, cookies_set, emailed_code,
+        post_with_cookie,
     },
     run, scalar, send, until_waiting,
 };
@@ -207,15 +208,14 @@ async fn the_30th_email_code_writes_a_line_and_no_line_holds_a_code_a_token_or_a
             p.post(START_EMAIL_SIGN_IN, json!({"email": email})).await;
         }
         let mail = inbox.mail().await;
-        let (_, rest) = mail.text.split_once("console is ").unwrap();
-        let code = &rest[..12];
+        let code = emailed_code(&mail.text);
         for (email, code) in [(NOBODY, code), (&person.email, "7K2-M9QX-B4T")] {
             let body = json!({"email": email, "code": code});
             assert_eq!(p.post(CONFIRM_EMAIL_SIGN_IN, body).await.status, 401);
         }
         let body = json!({"email": person.email, "code": code});
         let confirmed = p.post(CONFIRM_EMAIL_SIGN_IN, body).await;
-        let (cookie, _) = cookies_set(&confirmed)[0].split_once(';').unwrap();
+        let cookie = cookie_pair(cookies_set(&confirmed)[0]);
         for typed in [&person.phone.wrong_code(), &person.recovery_codes[errors]] {
             let body = json!({"code": typed});
             send(&p.app, post_with_cookie(COMPLETE_SIGN_IN, cookie, &body)).await;
