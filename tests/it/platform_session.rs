@@ -224,7 +224,8 @@ async fn a_change_to_the_person_or_the_role_applies_at_the_next_request() {
             "invoices.view",
             "invoices.mark-paid",
             "tenants.extend",
-            "audit.view"
+            "audit.view",
+            "tills.view"
         ])
     );
 

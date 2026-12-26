@@ -13,6 +13,7 @@ mod sign_in;
 mod staff;
 mod suspension;
 mod tenants;
+mod tills;
 
 use axum::{
     extract::{DefaultBodyLimit, FromRef, FromRequestParts},
@@ -41,6 +42,8 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(extension::extend_platform_tenant))
         .routes(routes!(suspension::suspend_platform_tenant))
         .routes(routes!(suspension::unsuspend_platform_tenant))
+        .routes(routes!(tills::list_platform_tills))
+        .routes(routes!(tills::list_platform_till_failed_operations))
         .routes(routes!(
             roles::list_platform_roles,
             roles::create_platform_role
@@ -163,6 +166,8 @@ fn schemas() -> OpenApi {
                 .schema_from::<tenants::PlatformTenantOutlet>()
                 .schema_from::<tenants::PlatformTenantOwner>()
                 .schema_from::<tenants::PlatformTenantSuspension>()
+                .schema_from::<tills::PlatformFailedOperation>()
+                .schema_from::<tills::PlatformTill>()
                 .build(),
         ))
         .build()

@@ -47,6 +47,7 @@ mod platform_staff;
 mod platform_suspension;
 mod platform_tables;
 mod platform_tenants;
+mod platform_tills;
 mod push;
 mod rate_limit;
 mod receipts_printers;
