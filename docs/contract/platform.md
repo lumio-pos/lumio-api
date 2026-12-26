@@ -684,7 +684,7 @@ One link does everything that gives access: the first invitation, a lost passwor
 
 - The link is `<console origin>/setup#token=<64 hex>`. The token is in the fragment, which a browser never sends in a request or in a `Referer`.
 - It works once and for 24 hours. A person has at most one link: a new one ends the link before it.
-- Making a link ends the sessions of the person at once and clears the password, the second factor, the recovery codes, the count of failures and the lock. A person has access or a link, never both.
+- Making a link ends the sessions of the person at once and clears the password, the second factor, the recovery codes, the count of failures and the lock. From LUM-360 on it also ends the requests for support access and the running accesses of the person ("When an access ends"). A person has access or a link, never both.
 - At most 30 links an hour go out by email for the whole service, counted by the entries `staff.create` and `staff.send_setup_link` of the log. Over that `createPlatformStaff` and `createPlatformSetupLink` answer 429 `rate_limited` and change nothing, so nobody loses access for a link that is not sent. A repeat of a create is not refused, because it sends nothing. An access that must end at once is ended with `deletePlatformStaff`, which has no limit.
 - It is refused with `E-700005` for the last Owner who has finished the set-up, because nobody would be left to send another. That Owner uses the server command.
 - An Owner checks by another way than email that the request comes from the person, because whoever reads the mailbox gets the access (assessment).
@@ -717,7 +717,7 @@ Who and how long:
 | The data of the shop is deleted | It is deleted. | It is deleted, and every request answers 404 `E-700011`. The entries in the log of the console stay until their 3 years are over. |
 | The database is restored | It ends. | It ends, because the restore can bring back an access that the shop had ended. `db/after_restore.sql` does it, before the API starts. The entries of reads after the restore point are lost in both logs ("What the runbook needs with this"). |
 
-A removal and a new set-up link end the requests in the same transaction as the change itself, in every shop. `createPlatformSupportAccess` takes the same lock on the staff row and looks there again that its session is live and its role has the permission. So no request comes in after the end.
+A removal and a new set-up link end the requests in the same transaction as the change itself, in every shop. The database does it by triggers on the staff row and on the set-up link, which call the function that ends the requests of one person ("How a read reaches the rows of a shop"). So it also happens while an older version runs after a rollback, and with `lumio-admin owner-link`. `createPlatformSupportAccess` takes the same lock on the staff row and looks there again that its session is live and its role has the permission. So no request comes in after the end.
 
 Two requests at the same moment:
 
@@ -741,7 +741,7 @@ Two requests at the same moment:
 - Every page of a list writes an entry, one with a `cursor` too. A cursor can be made by hand, and a sale changes with each refund, so an entry covers only the answer it was written for.
 - A refused request, an unknown sale or operation, and an `outletId` that the shop does not have write nothing, because the answer holds nothing of the shop.
 - An access that ends without the shop writes nothing. The end is in `expiresAt`, and a removal or a new set-up link has its own entry in the log of the console.
-- The entries of the shop, for its answers and ends, come into the log of the console through a function that takes the shop from the transaction. `lumio_app`, the role of the routes of a shop, gets no right on the log, and it can only read the requests and the history.
+- The answers and ends of the shop, with their entries in the history and in the log of the console, are written by functions that take the shop from the transaction (`support-access.md`, "Operations"). `lumio_app`, the role of the routes of a shop, gets no right on the log, and it can only read the requests and the history.
 
 ### Failed operations
 
@@ -752,11 +752,12 @@ A row of `sync_quarantine` holds the whole operation as it was sent, and stays u
 What the table does not hold today, and has to before this can be built:
 
 - **The path of the wrong field.** The server writes it to its journal and into the answer to the till, not into the table. It needs a column. Rows from before have none, so their `problemField` is `null`.
-- **That a till sent an operation again with success.** The till sends it with a new id and the same id of the sale, the shift, the movement or the refund (`sync.md`, `SyncOperationResult`, `status`). Nothing links the two. The row needs the id of that record and the time it was solved, which the push writes. The push finds the open rows by an index on that id and on the id of the operation, because it runs for every sale. A migration sees no row of a shop, because row-level security is forced for its role too. So the rows from before stay in the list, unless the release also runs a step that sets one shop after the other and works it out from the stored operation.
+- **That a till sent an operation again with success.** The till sends it with a new id and the same id of the sale, the shift, the movement or the refund (`sync.md`, `SyncOperationResult`, `status`). Nothing links the two. The row needs the id of that record and the time it was solved, which the push writes. The push finds the open rows by an index on that id and on the id of the operation, because it runs for every sale. A migration sees no row of a shop, because row-level security is forced for its role too. So the rows from before get no such id. One whose success comes after the release still leaves (below), and one whose success came before it stays.
 
 When a failed operation leaves the list:
 
 - One with `E-200002` or `E-200003` leaves when the server later applies an operation of the shop with the same id, or one of the same type for the same sale, shift, movement or refund. The row itself stays.
+- An operation of a type that the server did not know, `E-200002` on `type`, is kept without the id of its record, because the server cannot tell which field holds it. The same is true of the rows from before. So the push also looks at the open rows of the shop that have no such id and the same type, and compares the id inside the stored operation, because by then it knows the type. An index holds only these rows, which are few. One that is stored as text is never found this way and stays.
 - One with `E-200004` stays in the list, because its id or its sequence belongs to another operation. One from an enrolment that the server does not know stays too, because a till does not send it again (`sync.md`). A `staff_lock.report` leaves only by the id of the operation, because the server does not keep the id of a report.
 
 Settled by the session on 25 December 2026 that it leaves after a success. Proposal for what counts as one (LUM-360).
@@ -771,7 +772,7 @@ The release that brings support access also changes `docs/runbook.md`:
 - "Rotating secrets", a password of `lumio_operator` that leaked: the step also ends every request and access, as `db/after_restore.sql` does, and checks the `support_access` entries since the leak, so that those shops are told.
 - "Real restore", "After a restore": the look at the operations of tills that were enrolled again leaves out the content too. A new step asks the staff which shops they read since the restore point, and tells those shops, because the entries are gone.
 - "One tenant's data, while production runs": the rows of requests and of the history are not copied back, so an access that the shop ended does not come back and no entry is replaced.
-- "Rollback": the older version ends no request when a person is removed or gets a new set-up link. So every request and access is ended before the newer version starts again, as `db/after_restore.sql` does. The step for new permission names also gets `support-access.manage`. A failed operation that a till sent again to the older version stays in the list.
+- "Rollback": the older version has no support access, so a shop cannot end an access while it runs, and nobody can read with one. A removal and a new set-up link still end it, because the database does that. The step for new permission names also gets `support-access.manage`. A failed operation that a till sent again to the older version stays in the list.
 
 ### Audit actions
 
@@ -1066,7 +1067,7 @@ Not in this draft. Its part starts with a contract of its own, because two facts
 - `completePlatformSetup` checks the token, then `password` when it is there, then `code` or `passkey`. An `id` in `passkey` that any passkey has is 409 `id_conflict`, before the credential is read, and the link and its challenge stay. There is no 200 for a repeat: the link is used up, so it answers `E-700002` as today. A passkey that cannot be checked is `E-700030` on `passkey`. The link stays, but its challenge is used up, so the page calls `startPlatformSetup` again.
 - An authenticator app comes with ten recovery codes, a passkey with none.
 - From part 1 on `completePlatformSetup` also starts a session and sets the cookie of `platformSession`. `PlatformSetupResult` does not hold the session: the console calls `getPlatformSession` after it has shown the recovery codes, if there are any. The link and the new factor are worth as much as an email code and the factor. Without this rule an Owner could not get in with `owner-link` while no email arrives.
-- A new link ends every access: the authenticator app, all passkeys, the bound Google account, the recovery codes, the email codes, the pending sign-ins, the sessions, the count and the lock, and the password while its column exists.
+- A new link ends every access: the authenticator app, all passkeys, the bound Google account, the recovery codes, the email codes, the pending sign-ins, the sessions, the count and the lock, the password while its column exists, and from LUM-360 on the requests for support access and the running accesses.
 
 ### When email does not arrive
 
@@ -1112,7 +1113,7 @@ A rollback keeps the schema, so each release must run on the schema of the next 
 
 - Part 1 lets a person have an authenticator app without a password. A password without the app stays impossible until part 4, because the release before reads both together. That release does not let in a person without a password and shows them without access. The people of today still sign in there. It also needs `password` in `completePlatformSetup`, so the console goes back together with the API. Otherwise nobody could finish a set-up.
 - Part 2 lets a person have a passkey only. The release before shows such a person without access.
-- A release that does not know passkeys must still end them with a new set-up link. So the database itself deletes the passkeys, the bound Google account, the email codes and the pending sign-ins when a set-up link is made. After a rollback, a restore uses the `after_restore.sql` of the newer release.
+- A release that does not know passkeys must still end them with a new set-up link. So the database itself deletes the passkeys, the bound Google account, the email codes and the pending sign-ins when a set-up link is made, and ends the requests for support access ("When an access ends"). After a rollback, a restore uses the `after_restore.sql` of the newer release.
 - The password column is dropped in the release after part 4, not in part 4. The release before part 4 still reads the column. In the release of part 4 the API and `lumio-admin` neither read nor write it. Part 4 also drops the check that forbids a password without the app, and until the column is dropped the database clears the password when a set-up link is made. `after_restore.sql` clears the password as long as the column exists, because a restored database can be from before part 4 and still have the check.
 
 ## Open questions
