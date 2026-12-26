@@ -36,6 +36,7 @@ mod outlets;
 mod owner_dashboard;
 mod password;
 mod platform_audit;
+mod platform_extension;
 mod platform_invoices;
 mod platform_logs;
 mod platform_roles;

@@ -28,9 +28,8 @@ use crate::{
     identity::Identity,
 };
 
-// Grace lasts 7 days after a lapse (`docs/contract/questions.md`, Q4b). The same 7 days is `168
-// hours` in `operator_mark_invoice_paid` and in `subscription_grace_ends_at`. Change all three
-// together.
+// Grace lasts 7 days after a lapse (`docs/contract/questions.md`, Q4b), unless Lumio staff extend it.
+// The same 7 days is `168 hours` in `subscription_grace_ends_at`. Change both together.
 const GRACE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 // The data of a tenant is not deleted in the 30 days after a suspension. The same time is `720
 // hours` in `identity_deletion_at`.
@@ -40,7 +39,7 @@ const AFTER_SUSPENSION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 ///
 /// - `trial`: the 30-day trial runs. Selling is allowed.
 /// - `active`: a paid period runs. Selling is allowed.
-/// - `grace`: the trial or the paid period ended unpaid, and the 7 days of grace run. Selling is allowed.
+/// - `grace`: the trial or the paid period ended unpaid, and the 7 days of grace run, or more when Lumio staff extended them. Selling is allowed.
 /// - `read_only`: the grace ended, or Lumio staff suspended the tenant. Selling is blocked. Reports and export stay available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -241,8 +240,9 @@ struct ByDates {
 }
 
 // The state is derived, never stored. A boundary instant belongs to the later state, so every
-// range is closed at its start and open at its end. `subscription_state` in the database, which the
-// console filters by, is its twin: change them together.
+// range is closed at its start and open at its end. `subscription_state_by_dates` in the database is
+// its twin: change them together. `subscription_state`, which the console filters by, only lays
+// `suspended` over it.
 fn by_dates(row: &subscription::Model, now: TimeDateTimeWithTimeZone) -> ByDates {
     let paid = match (row.current_period_start, row.current_period_end) {
         (Some(start), Some(end)) if start <= now && now < end => Some((start, end)),
@@ -263,7 +263,10 @@ fn by_dates(row: &subscription::Model, now: TimeDateTimeWithTimeZone) -> ByDates
             Some(end) if end <= now => end.max(row.trial_ends_at),
             _ => row.trial_ends_at,
         };
-        let grace_ends = lapse + GRACE;
+        // An extended grace is over before the next lapse, so an old extension never wins here.
+        let grace_ends = row
+            .grace_extended_to
+            .map_or(lapse + GRACE, |end| end.max(lapse + GRACE));
         if now < grace_ends {
             (SubscriptionState::Grace, Some(grace_ends), lapse)
         } else {
@@ -388,6 +391,7 @@ mod tests {
             updated_at: at(0),
             suspended_at: None,
             suspension_ended_at: None,
+            grace_extended_to: None,
         }
     }
 
@@ -450,6 +454,34 @@ mod tests {
         );
         assert!(!read_only.selling_allowed);
         assert_eq!(status(&row, at(grace_end + days(400))), read_only);
+    }
+
+    #[test]
+    fn an_extended_grace_lasts_to_its_new_end_and_the_next_one_7_days_again() {
+        let trial_end = days(30);
+        let grace_end = trial_end + days(20);
+        let mut row = row(trial_end, None);
+        row.grace_extended_to = Some(at(grace_end));
+        let grace = expected(SubscriptionState::Grace, Some(grace_end), trial_end);
+        assert_eq!(status(&row, at(trial_end)), grace);
+        assert_eq!(status(&row, at(grace_end - 1)), grace);
+        assert_eq!(
+            status(&row, at(grace_end)),
+            expected(SubscriptionState::ReadOnly, None, grace_end)
+        );
+
+        // Paid in the extended grace, from the start of the grace.
+        let paid_end = trial_end + days(31);
+        row.current_period_start = Some(at(trial_end));
+        row.current_period_end = Some(at(paid_end));
+        assert_eq!(
+            status(&row, at(grace_end)),
+            expected(SubscriptionState::Active, Some(paid_end), trial_end)
+        );
+        assert_eq!(
+            status(&row, at(paid_end)),
+            expected(SubscriptionState::Grace, Some(paid_end + days(7)), paid_end)
+        );
     }
 
     #[test]

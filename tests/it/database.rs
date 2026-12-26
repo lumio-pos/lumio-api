@@ -114,11 +114,13 @@ const IDENTITY_TABLES: [&str; 11] = [
     "reset_token",
 ];
 // What Lumio staff do with the data of tenants, which only lumio_operator may execute.
-const OPERATOR_FUNCTIONS: [&str; 9] = [
+const OPERATOR_FUNCTIONS: [&str; 11] = [
+    "operator_extend_tenant",
     "operator_invoice_total",
     "operator_invoices",
     "operator_mark_invoice_paid",
     "operator_suspend_tenant",
+    "operator_tenant_extension",
     "operator_tenant_outlets",
     "operator_tenant_owners",
     "operator_tenant_suspension",
@@ -1971,9 +1973,11 @@ async fn the_app_role_can_only_read_the_subscription_and_choose_its_interval() {
         "update subscription set suspended_at = now()",
         "update subscription set suspended_at = null",
         "update subscription set suspension_ended_at = now()",
+        "update subscription set grace_extended_to = now() + interval '1 day'",
         "delete from subscription",
         // The tenant learns when it was suspended, and not why or by whom.
         "select reason from tenant_suspension",
+        "select actor from tenant_extension",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -5496,6 +5500,8 @@ async fn seed_identity_rows(superuser: &mut PgConnection, h: &Hierarchy) {
         "update item set current_recipe_version_id = (
              select id from recipe_version where tenant_id = $1) where tenant_id = $1",
         "insert into tenant_suspension (tenant_id, actor, reason) values ($1, 'Rina', 'Made up')",
+        "insert into tenant_extension (tenant_id, days, extended_at, actor)
+         values ($1, 7, now(), 'Rina')",
     ] {
         sqlx::query(sql)
             .bind(h.tenant)
@@ -5639,6 +5645,29 @@ async fn only_a_tenant_that_was_read_only_for_12_months_is_deleted() {
     }
 }
 
+#[tokio::test]
+async fn an_extended_grace_ends_before_one_month_after_the_lapse_in_wib() {
+    let test_db = TestDb::start().await;
+    let mut superuser = test_db.connect("postgres").await;
+    for (lapse, before) in [
+        ("2027-01-18T09:00:00Z", "2027-02-18T09:00:00.000Z"),
+        // 31 January in WIB and 30 January in UTC, before a February of 28 and one of 29 days.
+        ("2027-01-30T18:00:00Z", "2027-02-27T18:00:00.000Z"),
+        ("2028-01-30T18:00:00Z", "2028-02-28T18:00:00.000Z"),
+    ] {
+        let answer: String = scalar(
+            &mut superuser,
+            &format!(
+                "select identity_utc_text(subscription_grace_ends_before(s, '{lapse}'))
+                 from jsonb_populate_record(
+                     null::subscription, jsonb_build_object('trial_ends_at', '{lapse}')) s"
+            ),
+        )
+        .await;
+        assert_eq!(answer, before);
+    }
+}
+
 // The rules are the twin of src/api/subscription.rs, so each case is one of its unit tests.
 #[tokio::test]
 async fn the_state_and_the_deletion_instant_of_the_database_are_those_of_the_api() {
@@ -5663,6 +5692,15 @@ async fn the_state_and_the_deletion_instant_of_the_database_are_those_of_the_api
         "suspension_ended_at": "2027-12-26T09:00:00.001Z""#;
     const ENDED_EARLY: &str = r#""trial_ends_at": "2027-01-18T09:00:00Z",
         "suspension_ended_at": "2027-01-10T00:00:00Z""#;
+
+    // The grace after the trial was extended to 10 February.
+    const EXTENDED: &str = r#""trial_ends_at": "2027-01-18T09:00:00Z",
+        "grace_extended_to": "2027-02-10T09:00:00Z""#;
+    // It was paid in that grace, so the next one is 7 days again.
+    const EXTENDED_PAID: &str = r#""trial_ends_at": "2027-01-18T09:00:00Z",
+        "current_period_start": "2027-01-18T09:00:00Z",
+        "current_period_end": "2027-02-18T09:00:00Z",
+        "grace_extended_to": "2027-02-10T09:00:00Z""#;
 
     let test_db = TestDb::start().await;
     let mut superuser = test_db.connect("postgres").await;
@@ -5715,6 +5753,22 @@ async fn the_state_and_the_deletion_instant_of_the_database_are_those_of_the_api
             "2028-02-29T10:00:00Z",
             "read_only",
             Some("2029-02-28T10:00:00.000Z"),
+        ),
+        (EXTENDED, "2027-01-18T09:00:00Z", "grace", None),
+        (EXTENDED, "2027-02-10T08:59:59.999999Z", "grace", None),
+        (
+            EXTENDED,
+            "2027-02-10T09:00:00Z",
+            "read_only",
+            Some("2028-02-10T09:00:00.000Z"),
+        ),
+        (EXTENDED_PAID, "2027-02-11T09:00:00Z", "active", None),
+        (EXTENDED_PAID, "2027-02-25T08:59:59.999999Z", "grace", None),
+        (
+            EXTENDED_PAID,
+            "2027-02-25T09:00:00Z",
+            "read_only",
+            Some("2028-02-25T09:00:00.000Z"),
         ),
         (SUSPENDED, "2027-01-11T00:00:00Z", "suspended", None),
         (SUSPENDED, "2027-01-20T00:00:00Z", "suspended", None),

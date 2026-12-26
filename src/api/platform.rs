@@ -3,6 +3,7 @@
 
 mod audit_actors;
 mod audit_entries;
+mod extension;
 mod invoices;
 mod principal;
 mod roles;
@@ -16,13 +17,16 @@ mod tenants;
 use axum::{
     extract::{DefaultBodyLimit, FromRef, FromRequestParts},
     http::request::Parts,
+    response::Response,
 };
+use sea_orm::{ConnectionTrait, DbErr, Statement, Value};
 use utoipa::openapi::{ComponentsBuilder, OpenApi, OpenApiBuilder};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{
     AppState, PUBLIC_BODY_LIMIT,
-    error::{ApiError, response_examples, response_type},
+    error::{ApiError, database_error, response_examples, response_type, sqlstate},
+    fields::not_an_instant,
 };
 use crate::platform::{Console, permission::PlatformPermission};
 
@@ -34,6 +38,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(audit_actors::list_platform_audit_actors))
         .routes(routes!(tenants::list_platform_tenants))
         .routes(routes!(tenants::get_platform_tenant))
+        .routes(routes!(extension::extend_platform_tenant))
         .routes(routes!(suspension::suspend_platform_tenant))
         .routes(routes!(suspension::unsuspend_platform_tenant))
         .routes(routes!(
@@ -109,6 +114,33 @@ response_examples!(
     ]
 );
 
+const REASON_MAX: usize = 200;
+
+/// Runs a function that changes a shop and answers with one word.
+async fn outcome(
+    tx: &impl ConnectionTrait,
+    sql: &str,
+    values: impl IntoIterator<Item = Value>,
+) -> Result<String, DbErr> {
+    tx.query_one_raw(Statement::from_sql_and_values(
+        tx.get_database_backend(),
+        sql,
+        values,
+    ))
+    .await?
+    .ok_or_else(|| DbErr::RecordNotFound("outcome".to_owned()))?
+    .try_get("", "outcome")
+}
+
+/// The answer to a failed function that was given an instant of the body.
+fn instant_error(error: DbErr, field: &'static str) -> Response {
+    match sqlstate(&error) {
+        // Class 22 is a data exception: a date that does not exist.
+        Some(state) if state.starts_with("22") => not_an_instant(field),
+        _ => database_error(error).into(),
+    }
+}
+
 // The tag and the security scheme are in `base_document`, next to those of the other routes.
 fn schemas() -> OpenApi {
     OpenApiBuilder::new()
@@ -127,6 +159,7 @@ fn schemas() -> OpenApi {
                 .schema_from::<staff::PlatformStaff>()
                 .schema_from::<tenants::PlatformTenant>()
                 .schema_from::<tenants::PlatformTenantDetail>()
+                .schema_from::<tenants::PlatformTenantExtension>()
                 .schema_from::<tenants::PlatformTenantOutlet>()
                 .schema_from::<tenants::PlatformTenantOwner>()
                 .schema_from::<tenants::PlatformTenantSuspension>()

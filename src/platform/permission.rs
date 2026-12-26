@@ -11,13 +11,15 @@ use utoipa::{
 pub(crate) enum PlatformPermission {
     InvoicesView,
     InvoicesMarkPaid,
+    TenantsExtend,
     AuditView,
 }
 
 // In the order of the table in `docs/contract/platform.md`.
-const ALL: [PlatformPermission; 3] = [
+const ALL: [PlatformPermission; 4] = [
     PlatformPermission::InvoicesView,
     PlatformPermission::InvoicesMarkPaid,
+    PlatformPermission::TenantsExtend,
     PlatformPermission::AuditView,
 ];
 
@@ -27,6 +29,7 @@ impl PlatformPermission {
         match self {
             Self::InvoicesView => "invoices.view",
             Self::InvoicesMarkPaid => "invoices.mark-paid",
+            Self::TenantsExtend => "tenants.extend",
             Self::AuditView => "audit.view",
         }
     }
@@ -42,6 +45,9 @@ impl PlatformPermission {
             Self::InvoicesView => "See the invoices of every shop, with their amounts.",
             Self::InvoicesMarkPaid => {
                 "Mark an invoice paid. It works only together with `invoices.view`, because the dialog shows the invoice."
+            }
+            Self::TenantsExtend => {
+                "Extend a trial or a grace period, within the limit of `extendPlatformTenant`. It works only together with `invoices.view`, because the dialog shows the open invoice."
             }
             Self::AuditView => {
                 "Read the log of staff actions. It works only together with `invoices.view`, because the entry of a payment shows its total."

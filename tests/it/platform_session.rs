@@ -220,7 +220,12 @@ async fn a_change_to_the_person_or_the_role_applies_at_the_next_request() {
     assert_eq!(session["role"]["isOwner"], true);
     assert_eq!(
         session["permissions"],
-        json!(["invoices.view", "invoices.mark-paid", "audit.view"])
+        json!([
+            "invoices.view",
+            "invoices.mark-paid",
+            "tenants.extend",
+            "audit.view"
+        ])
     );
 
     let session = session_of(&p, &staff).await;

@@ -1,6 +1,6 @@
 # Billing and subscription contract draft
 
-Release 1, built, except the extension in "Extension and suspension" (LUM-357). Paths, envelope, shared failures, paging and money follow [conventions.md](conventions.md). Error codes use block `12` (billing).
+Release 1, built. Paths, envelope, shared failures, paging and money follow [conventions.md](conventions.md). Error codes use block `12` (billing).
 
 ## Scope
 
@@ -111,7 +111,7 @@ Invoice period rule (Proposal, C102):
 
 - An invoice is issued 14 days before the trial or the paid period ends, for `monthly` when the tenant chose no interval.
 - An open invoice is amended in place, keeping its `number` and its transfer `reference`, when an outlet is added or archived before the later of the start of its period and its issue, or when the interval changes before it is paid. Its lines and amount change. A later outlet change does not touch it. A transfer the tenant already made against the `number` still matches it.
-- An extension of the trial (not built yet, LUM-357) moves `periodStart` and `dueAt` of the open invoice to the new end of the trial, and `periodEnd` to one interval after it. Its `number`, lines and amount stay.
+- An extension of the trial moves `periodStart` and `dueAt` of the open invoice to the new end of the trial, and `periodEnd` to one interval after it. Its `number`, lines and amount stay.
 - Marking an invoice paid always applies to the tenant's open invoice. Paid while the subscription is `trial`, `active` or in `grace`, the period starts at the end of the previous period, which is the end of the trial for a trial. Paid while `read_only`, `periodStart` moves to the later of its old value and midnight in WIB of the payment date, and `periodEnd` follows. Settled by the session on 21 December 2026 (LUM-70).
 
 ### InvoiceTransfer
@@ -226,7 +226,7 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 - No operation of this file marks an invoice paid. Lumio staff do it with `markPlatformInvoicePaid` (`platform.md`) or with the server command below. A tenant can pay but cannot mark its own invoice paid.
 - The sign-in and the routes of Lumio staff are in `platform.md`.
 - No operation is made to create an invoice. An hourly job issues and amends invoices (apalis, team item 6), so an outlet change can take an hour to show. `updateSubscriptionInterval` does both at once when the interval changes, so a client reads the invoices again after it.
-- No operation of a tenant extends a trial or a grace period, or suspends the tenant. Lumio staff do it with `extendPlatformTenant`, `suspendPlatformTenant` and `unsuspendPlatformTenant` (`platform.md`). The first is not built yet.
+- No operation of a tenant extends a trial or a grace period, or suspends the tenant. Lumio staff do it with `extendPlatformTenant`, `suspendPlatformTenant` and `unsuspendPlatformTenant` (`platform.md`).
 - No add-on operation. Platform staff add-ons wait for phase 2, together with the support process.
 
 ### Mark invoice paid (Lumio staff)
@@ -295,7 +295,7 @@ The points below are the session's choices, so the owner can overturn them.
 
 ### Extension and suspension
 
-Decided by the lead on the owner's behalf on 25 December 2026 (LUM-357). The suspension is built, the extension not yet. The operations, and who may call them, are in `platform.md`.
+Decided by the lead on the owner's behalf on 25 December 2026 (LUM-357). The operations, and who may call them, are in `platform.md`.
 
 Extension of a trial:
 

@@ -359,7 +359,9 @@ async fn no_role_sees_a_sale_or_an_amount_of_a_shop() {
         Vec::from_iter(fields(&detail)),
         [
             "createdAt",
+            "graceEndsBefore",
             "id",
+            "lastExtension",
             "name",
             "outlets",
             "outlets.id",

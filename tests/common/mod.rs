@@ -6,6 +6,7 @@ pub mod device;
 pub mod fcm;
 pub mod fixture;
 pub mod platform;
+pub mod platform_shop;
 pub mod stock;
 pub mod sync;
 pub mod till;
@@ -91,6 +92,13 @@ pub const PLAN_YEARLY_PER_OUTLET: i64 = 100_000;
 pub const BANK_NAME: &str = "Bank Uji";
 pub const BANK_ACCOUNT_NUMBER: &str = "000-000-0000";
 pub const BANK_ACCOUNT_HOLDER: &str = "PT Uji Lumio";
+
+// The SQL of `instant` plus `interval`, on the calendar of WIB.
+pub fn in_wib(instant: &str, interval: &str) -> String {
+    format!(
+        "(({instant}) at time zone 'Asia/Jakarta' + interval '{interval}') at time zone 'Asia/Jakarta'"
+    )
+}
 
 pub fn billing() -> BillingConfig {
     BillingConfig {

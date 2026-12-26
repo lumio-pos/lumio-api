@@ -47,7 +47,12 @@ async fn written(p: &mut Platform) -> String {
 #[tokio::test]
 async fn every_route_refuses_a_role_that_is_not_owner() {
     let mut p = Platform::start().await;
-    let everything = ["invoices.view", "invoices.mark-paid", "audit.view"];
+    let everything = [
+        "invoices.view",
+        "invoices.mark-paid",
+        "tenants.extend",
+        "audit.view",
+    ];
     let staff = p.staff(&everything).await;
 
     for request in [
@@ -461,6 +466,11 @@ async fn the_list_is_by_name_and_holds_the_owner_role_with_every_permission() {
     assert_eq!(roles[2]["isOwner"], true);
     assert_eq!(
         roles[2]["permissions"],
-        json!(["invoices.view", "invoices.mark-paid", "audit.view"])
+        json!([
+            "invoices.view",
+            "invoices.mark-paid",
+            "tenants.extend",
+            "audit.view"
+        ])
     );
 }

@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use crate::common::{
     BUSINESS, EMAIL, PLAN_MONTHLY_PER_OUTLET, SignedIn, billing,
     fixture::{Fixture, id, ok},
-    run, sign_up, until_waiting,
+    in_wib, run, sign_up, until_waiting,
 };
 
 const STAFF: &str = "Rina Operator";
@@ -35,7 +35,8 @@ const WINDOW: Duration = Duration::from_secs(14 * 86_400);
 // A trial that ends in 10 days, inside the 14 days before which the job issues the invoice.
 const TRIAL_IN_10_DAYS: &str = "trial_ends_at = date_trunc('second', now()) + interval '10 days'";
 // Every function that lumio_operator may execute, with the columns it returns.
-const OPERATOR_FUNCTIONS: [&str; 9] = [
+const OPERATOR_FUNCTIONS: [&str; 11] = [
+    "operator_extend_tenant: text",
     "operator_invoice_total: bigint",
     "operator_invoices: \
      TABLE(id uuid, number text, status text, billing_interval text, \
@@ -49,10 +50,12 @@ const OPERATOR_FUNCTIONS: [&str; 9] = [
      subscription_created_at timestamp with time zone, \
      subscription_updated_at timestamp with time zone, \
      subscription_suspended_at timestamp with time zone, \
-     subscription_suspension_ended_at timestamp with time zone)",
+     subscription_suspension_ended_at timestamp with time zone, \
+     subscription_grace_extended_to timestamp with time zone)",
     "operator_mark_invoice_paid: \
      TABLE(outcome text, tenant uuid, period_from text, period_to text)",
     "operator_suspend_tenant: text",
+    "operator_tenant_extension: TABLE(days integer, at text, actor_name text)",
     "operator_tenant_outlets: TABLE(id uuid, name text, is_active boolean)",
     "operator_tenant_owners: TABLE(name text, email text)",
     "operator_tenant_suspension: TABLE(at text, actor_name text, reason text)",
@@ -64,7 +67,9 @@ const OPERATOR_FUNCTIONS: [&str; 9] = [
      subscription_created_at timestamp with time zone, \
      subscription_updated_at timestamp with time zone, \
      subscription_suspended_at timestamp with time zone, \
-     subscription_suspension_ended_at timestamp with time zone)",
+     subscription_suspension_ended_at timestamp with time zone, \
+     subscription_grace_extended_to timestamp with time zone, \
+     grace_ends_before timestamp with time zone)",
     "operator_unsuspend_tenant: text",
 ];
 // Every right of lumio_operator on a table, with the columns where it does not have the whole table.
@@ -88,13 +93,6 @@ fn time_sql(expression: &str) -> String {
 // Midnight in WIB (UTC+7, no daylight saving) of a date, worked out in UTC.
 fn wib_midnight_sql(date: &str) -> String {
     format!("(timestamp '{date}' - interval '7 hours') at time zone 'UTC'")
-}
-
-// `expression` plus one month, worked out in WIB as the job does.
-fn plus_month_sql(expression: &str) -> String {
-    format!(
-        "(({expression}) at time zone 'Asia/Jakarta' + interval '1 month') at time zone 'Asia/Jakarta'"
-    )
 }
 
 fn request(number: &str, paid_on: &str) -> MarkInvoicePaid {
@@ -254,7 +252,7 @@ impl Shop {
             .run(&format!(
                 "update invoice set period_start = {start}, due_at = {start},
                      period_end = {}",
-                plus_month_sql(start)
+                in_wib(start, "1 month")
             ))
             .await;
         let paid_on: String = self
@@ -365,7 +363,7 @@ async fn paying_while_active_keeps_the_start_and_moves_the_end_by_one_interval()
         .f
         .scalar(&format!(
             "select {} from subscription",
-            time_sql(&plus_month_sql("current_period_end"))
+            time_sql(&in_wib("current_period_end", "1 month"))
         ))
         .await;
     let paid_on = shop.wib_date(-1).await;
@@ -492,7 +490,7 @@ async fn two_payments_at_once_pay_the_invoice_once() {
 }
 
 // The boundaries of the state rule, one instant each. The SQL has its own copy of the rule and of
-// the 7 days of grace (`GRACE` in `src/api/subscription.rs`), and these keep the two together.
+// the 7 days of grace (`GRACE` in `src/api/subscription.rs`).
 
 #[tokio::test]
 async fn one_microsecond_before_the_grace_ends_the_period_starts_where_the_last_one_ended() {
@@ -554,7 +552,7 @@ async fn when_the_grace_ends_to_the_instant_the_period_starts_at_the_payment_dat
         start
     );
     assert_eq!(shop.time_of("invoice", "period_start").await, start);
-    assert_eq!(shop.time_text(&plus_month_sql(today)).await, to.unwrap());
+    assert_eq!(shop.time_text(&in_wib(today, "1 month")).await, to.unwrap());
     shop.f.run("rollback").await;
 }
 
@@ -1114,7 +1112,7 @@ async fn a_read_only_payment_dated_before_the_lapse_keeps_the_start_of_the_invoi
         .f
         .scalar(&format!(
             "select {} from subscription",
-            time_sql(&plus_month_sql("trial_ends_at"))
+            time_sql(&in_wib("trial_ends_at", "1 month"))
         ))
         .await;
     assert_eq!(marked.period_start, start);
@@ -1205,7 +1203,7 @@ async fn a_grace_payment_just_after_the_start_keeps_the_lines_the_invoice_was_is
         .run(&format!(
             "update subscription set trial_ends_at = {start};
              update invoice set period_start = {start}, due_at = {start}, period_end = {}",
-            plus_month_sql(start)
+            in_wib(start, "1 month")
         ))
         .await;
     assert_eq!(shop.status().await["state"], "grace");
