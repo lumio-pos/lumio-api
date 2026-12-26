@@ -111,6 +111,7 @@ Decided on 26 December 2026:
 
 - An owner can choose the front part of the receipt number for each outlet. The letter of the till and the counter stay as they are (LUM-394).
 - The API checks the passkeys of the console with the crate `webauthn-rs` (LUM-361). No independent audit of it was found, and the owner knows that.
+- A recovery code of the console stands in for the authenticator app only, never for a lost passkey (LUM-361). The owner gets back in with `lumio-admin owner-link`, and other staff get a new set-up link.
 
 ## Not decided
 

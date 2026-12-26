@@ -649,6 +649,11 @@ Decided by the owner on 25 December 2026:
 - A code by email, Google and Apple are allowed as the first step. Each of them always needs a second step: an authenticator app or a passkey.
 - Apple comes later. The order is left to the session: the email code with the authenticator app, then the passkey, then Google, then Apple.
 
+Decided by the owner on 26 December 2026:
+
+- The crate `webauthn-rs` checks the passkeys. No independent audit of it was found.
+- No recovery code stands in for a lost passkey. The owner gets back in with `lumio-admin owner-link`, and other staff get a new set-up link.
+
 What stays from 23 December 2026: no sign-up, the set-up link as invitation and as the way back, the recovery codes, `lumio-admin owner-link`, the session of 8 hours, the CSRF rule, the log, and the end of all access after a restore. Everything else in this section is settled by the session on 25 December 2026 (LUM-361), so the owner can overturn it.
 
 ### The ways in
@@ -663,7 +668,7 @@ What stays from 23 December 2026: no sign-up, the set-up link as invitation and 
 
 - A passkey as the second step is the same call as a passkey alone. It is a complete sign-in, and the session belongs to the person of the passkey, whoever took the first step. A first step of the same person goes into the log as `firstStep`, and one with Google is bound ("Google").
 - A person "has access" when they have an authenticator app, a passkey or both. `hasAccess` and `E-700005` use this rule from part 1 on, and no longer the password. Without access nobody signs in: `confirmPlatformEmailSignIn`, `confirmPlatformGoogleSignIn` and `completePlatformSignIn` ask for it under the lock of the staff row, in the transaction that writes the pending sign-in or the session, and answer `E-700001`. So recovery codes and a bound Google account alone are worth nothing.
-- A recovery code stands in for the second step only, so it needs an email code or Google before it. The console always shows the code field in the second step, also when `hasAuthenticator` is false, because everybody can have recovery codes.
+- A recovery code stands in for the code of the authenticator app only, so it needs an email code or Google before it, and only a person with an authenticator app has any. The console shows the code field in the second step only when `hasAuthenticator` is true. For a person without the app `completePlatformSignIn` answers `E-700001` to every code and counts nothing.
 
 ### The state between the two steps
 
@@ -740,6 +745,7 @@ Changes to schemas that exist:
 |---|---|---|
 | `PlatformSetupComplete` | `password` becomes optional. The console of today still sends it, and it is stored as today. | 1 |
 | `PlatformSetup` | New `passkey` (`PlatformPasskeyCreation`, required). | 2 |
+| `PlatformSetupResult` | `recoveryCodes` has 10 items after `code`, and is empty after `passkey`. | 2 |
 | `PlatformSetupComplete` | New optional `passkey` (`PlatformPasskeyCreate`), and `code` becomes optional. Exactly one of the two is sent, else `invalid_body` on `_root`. `password` goes only with `code`. | 2 |
 | `PlatformStaff` | New `hasAuthenticator` (boolean) and `passkeyCount` (integer, minimum 0), required and read-only. | 2 |
 | `PlatformStaff` | New `hasGoogle` (boolean), required and read-only: a Google account is bound. | 3 |
@@ -767,12 +773,14 @@ Changes to schemas that exist:
 
 Facts are from [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/), checked on 25 December 2026.
 
-- **Relying party.** The id is the host of `LUMIO_CONSOLE_ORIGIN`, so `console.lumiopos.com` and not `lumiopos.com`: no other site of the domain can ask for these passkeys. The origin must be equal to `LUMIO_CONSOLE_ORIGIN`, and an answer made in a frame of another site is refused. A passkey is bound to this id for good. When the host of the console changes, every passkey is lost.
+- **Relying party.** The id is the host of `LUMIO_CONSOLE_ORIGIN`, so `console.lumiopos.com` and not `lumiopos.com`: no other site of the domain can ask for these passkeys. The origin must be equal to `LUMIO_CONSOLE_ORIGIN`, and an answer made in a frame of another site is refused. A passkey is bound to this id for good. When the host of the console changes, every passkey is lost but would still count as access, so whoever changes the host also deletes all passkeys. The part that builds passkeys adds the statement to `docs/runbook.md`.
 - **Local development.** `LUMIO_CONSOLE_ORIGIN=http://localhost:<port>` gives the id `localhost`, the one host that browsers allow without `https`. An IP address such as `127.0.0.1` does not work. A passkey made there works only there.
 - **User verification** is `required` in both ceremonies, and the server refuses an answer without the flag for it. So the device asks for its PIN, fingerprint or face each time, and a found laptop is not enough. This is what makes a passkey two factors in one step.
 - **Discoverable.** `residentKey` is `required`, and the sign-in sends an empty `allowCredentials`. The person types no email, and the answer of `startPlatformPasskeySignIn` says nothing about anybody. The user handle is the `staffId`. The passkey gives the person, and the handle must agree with it.
 - **Challenge.** 32 random bytes made by the server, used once. A new start replaces it. For a sign-in it is kept in the pending sign-in and ends with it, for a new passkey with the session and ends after 10 minutes, and for a set-up with the link and ends with it. The browser gets a `timeout` of 5 minutes, or of the time that is left when that is less.
-- **Algorithms.** `pubKeyCredParams` offers ES256 (-7) and RS256 (-257), which some Windows computers need, and the API refuses a key of any other. The crate `webauthn-rs` checks the answers of the browser. Basis: owner decision of 26 December 2026 (LUM-361).
+- **Algorithms.** `pubKeyCredParams` offers ES256 (-7) and RS256 (-257), which some Windows computers need, and the API refuses a key of any other.
+- **What the crate leaves to the API.** Checked in the source of `webauthn-rs` 0.6.3 on 26 December 2026. Its options for a new passkey say `residentKey` `discouraged` and offer ES384 too, so the API writes `residentKey`, `requireResidentKey` and `pubKeyCredParams` itself and checks the algorithm of the finished key. It looks at `crossOrigin` only for a new passkey, so the API refuses `crossOrigin` `true` at the sign-in itself. For a counter that did not rise it gives an error without the value. That error comes after the check of the signature, so the API then reads the value from `authenticatorData`. Each of these has a test.
+- **Backup flag.** A device says when the passkey is made whether it can be synced, and [the standard](https://www.w3.org/TR/webauthn-3/#sctn-authenticator-data) says that this never changes. The crate refuses a sign-in where it did. The answer is `E-700001`, and a `WARN` line has the `staff_id`, so that somebody can see why. The person uses the authenticator app or gets a new set-up link.
 - **Attestation** is `none`. The API does not judge the make of a device.
 - **Signature counter.** The API stores it, and looks at it only after the challenge, the origin, the user verification and the signature are right. A failure before that writes no entry. When the stored or the new value is not zero and the new one is not higher, a copy of the key may exist, and it may be the one that is ahead. So the API refuses the sign-in with `E-700001`, and in one transaction deletes every passkey of the person, because the holder of a copy may have added one, ends every session and writes the entry with the factor `passkey`. The comparison and the new value use the row as it is under the lock of the staff row, so two sign-ins at a time cannot both pass. Without an authenticator app the person then has no access and needs a new set-up link, and the only Owner needs `owner-link`. One case ends nothing and only gets `E-700001`: the counter is lower than the stored one, and the challenge was made before the last accepted sign-in with this passkey. That is a request that was slow on its way. It writes the same entry with `endedPasskeys` 0 and no `ERROR` line. For it the API stores when a challenge was made and when a passkey last signed in. An equal counter that is not zero is never taken for such a request but always for a copy, because one key does not give such a value twice. With a counter that rose, or that is always zero, an older challenge signs in as usual. For a copy, the entry has the number of deleted passkeys in `endedPasskeys`, and an `ERROR` line raises an alert. Many passkeys always send zero, and for them the counter says nothing.
 - **Several.** A person has at most 10, and the console advises two on different devices. Each has a name that the person types when they make it. There is no rename: the person removes it and makes another. The options list the passkeys that exist, so one device is not registered twice.
@@ -808,8 +816,8 @@ Not in this draft. Its part starts with a contract of its own, because two facts
 
 - The rules of "Set-up link" stay. The page asks for no password. In part 1 the person sets up an authenticator app. From part 2 on they choose the app or a passkey, and can add passkeys afterwards.
 - `completePlatformSetup` checks the token, then `password` when it is there, then `code` or `passkey`. An `id` in `passkey` that any passkey has is 409 `id_conflict`, before the credential is read, and the link and its challenge stay. There is no 200 for a repeat: the link is used up, so it answers `E-700002` as today. A passkey that cannot be checked is `E-700030` on `passkey`. The link stays, but its challenge is used up, so the page calls `startPlatformSetup` again.
-- Both ways give ten recovery codes.
-- From part 1 on `completePlatformSetup` also starts a session and sets the cookie of `platformSession`. `PlatformSetupResult` stays as it is, and the console calls `getPlatformSession` after it has shown the recovery codes. The link and the new factor are worth as much as an email code and the factor. Without this rule an Owner could not get in with `owner-link` while no email arrives.
+- An authenticator app comes with ten recovery codes, a passkey with none.
+- From part 1 on `completePlatformSetup` also starts a session and sets the cookie of `platformSession`. `PlatformSetupResult` does not hold the session: the console calls `getPlatformSession` after it has shown the recovery codes. The link and the new factor are worth as much as an email code and the factor. Without this rule an Owner could not get in with `owner-link` while no email arrives.
 - A new link ends every access: the authenticator app, all passkeys, the bound Google account, the recovery codes, the email codes, the pending sign-ins, the sessions, the count and the lock, and the password while its column exists.
 
 ### When email does not arrive
@@ -862,4 +870,3 @@ A rollback keeps the schema, so each release must run on the schema of the next 
 ## Open questions
 
 - The legal view on keeping the log for 3 years (PRD, section 9) is an input of the owner (`../open-questions.md`, "Inputs only the owner has"). The build does not wait for it, the launch does.
-- May a person who set up a passkey only use a recovery code as the second step (LUM-361)? The decision of 25 December 2026 names an authenticator app or a passkey, and the draft lets a recovery code stand in for both. Proposal: no. Recovery codes come only with an authenticator app, and somebody who lost their only passkey gets a new set-up link.
