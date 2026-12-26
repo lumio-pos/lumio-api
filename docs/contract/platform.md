@@ -761,6 +761,8 @@ When a failed operation leaves the list:
 
 Settled by the session on 25 December 2026 that it leaves after a success. Proposal for what counts as one (LUM-360).
 
+A failed operation that no till sends again stays in the list and in `failedOperationCount`. A way for staff to mark one as handled comes later, when the lists get long. This is our default of 26 December 2026, not a decision of the owner.
+
 #### What the runbook needs with this
 
 The release that brings support access also changes `docs/runbook.md`:
@@ -1116,5 +1118,4 @@ A rollback keeps the schema, so each release must run on the schema of the next 
 ## Open questions
 
 - The legal view on keeping the log for 3 years (PRD, section 9) is an input of the owner (`../open-questions.md`, "Inputs only the owner has"). The build does not wait for it, the launch does. With support access the log also keeps, for the same 3 years, the name of the person of a shop who allowed, refused or ended an access.
-- A failed operation that no till sends again stays in the list and in `failedOperationCount` for good ("Failed operations"). Proposal: accept that at first, and add a way for staff to mark one as handled when the lists get long.
 - For the console developer: the frame of the activity log shows the receipt number of a sale that support opened. Proposal: it shows that a sale was opened, without the number.
