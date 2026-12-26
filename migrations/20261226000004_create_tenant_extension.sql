@@ -1,7 +1,7 @@
 -- The latest extension of the trial or the grace period of a tenant, by Lumio staff
 -- (docs/contract/platform.md, "extendPlatformTenant"). A tenant with a row was extended before. It is
 -- apart from the log, which is purged after 3 years, and without a grant, because no operation of a
--- tenant returns it. It has a file of its own for the reason in 20261225000005.
+-- tenant returns it. It has a file of its own for the reason in 20261226000002.
 create table tenant_extension (
     tenant_id uuid not null,
     days integer not null,

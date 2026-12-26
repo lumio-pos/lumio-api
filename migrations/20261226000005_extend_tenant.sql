@@ -24,7 +24,7 @@ alter table platform_audit
     );
 
 -- These functions are the twin of `by_dates` in src/api/subscription.rs. Change them together. They
--- have no grant, as those of 20261225000006.
+-- have no grant, as those of 20261226000003.
 
 -- When the trial or the paid period ended that ended last. While one runs it means nothing.
 create function subscription_lapsed_at(p_sub subscription, p_now timestamptz)
@@ -103,7 +103,7 @@ revoke all on function billing_period_end(timestamptz, text) from public;
 revoke all on function subscription_grace_ends_before(subscription, timestamptz) from public;
 revoke all on function subscription_state_by_dates(subscription, timestamptz) from public;
 
--- The function of 20261225000006 with the delete of tenant_extension.
+-- The function of 20261226000003 with the delete of tenant_extension.
 create or replace function identity_delete_tenant(p_tenant uuid)
 returns boolean
 language plpgsql
@@ -199,7 +199,7 @@ begin
 end
 $$;
 
--- The functions of 20261225000006 with the extended end of the grace.
+-- The functions of 20261226000003 with the extended end of the grace.
 drop function operator_tenants(uuid, text, text);
 
 create function operator_tenants(p_tenant uuid, p_pattern text, p_state text default null)
