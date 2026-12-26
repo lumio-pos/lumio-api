@@ -13,14 +13,16 @@ pub(crate) enum PlatformPermission {
     InvoicesMarkPaid,
     TenantsExtend,
     AuditView,
+    TillsView,
 }
 
 // In the order of the table in `docs/contract/platform.md`.
-const ALL: [PlatformPermission; 4] = [
+const ALL: [PlatformPermission; 5] = [
     PlatformPermission::InvoicesView,
     PlatformPermission::InvoicesMarkPaid,
     PlatformPermission::TenantsExtend,
     PlatformPermission::AuditView,
+    PlatformPermission::TillsView,
 ];
 
 impl PlatformPermission {
@@ -31,6 +33,7 @@ impl PlatformPermission {
             Self::InvoicesMarkPaid => "invoices.mark-paid",
             Self::TenantsExtend => "tenants.extend",
             Self::AuditView => "audit.view",
+            Self::TillsView => "tills.view",
         }
     }
 
@@ -51,6 +54,9 @@ impl PlatformPermission {
             }
             Self::AuditView => {
                 "Read the log of staff actions. It works only together with `invoices.view`, because the entry of a payment shows its total."
+            }
+            Self::TillsView => {
+                "See the state of the tills of every shop, with the time and the code of their failed operations."
             }
         }
     }

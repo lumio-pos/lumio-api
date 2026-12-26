@@ -35,7 +35,7 @@ const WINDOW: Duration = Duration::from_secs(14 * 86_400);
 // A trial that ends in 10 days, inside the 14 days before which the job issues the invoice.
 const TRIAL_IN_10_DAYS: &str = "trial_ends_at = date_trunc('second', now()) + interval '10 days'";
 // Every function that lumio_operator may execute, with the columns it returns.
-const OPERATOR_FUNCTIONS: [&str; 11] = [
+const OPERATOR_FUNCTIONS: [&str; 14] = [
     "operator_extend_tenant: text",
     "operator_invoice_total: bigint",
     "operator_invoices: \
@@ -56,9 +56,13 @@ const OPERATOR_FUNCTIONS: [&str; 11] = [
      TABLE(outcome text, tenant uuid, period_from text, period_to text)",
     "operator_suspend_tenant: text",
     "operator_tenant_extension: TABLE(days integer, at text, actor_name text)",
+    "operator_tenant_has_till: boolean",
     "operator_tenant_outlets: TABLE(id uuid, name text, is_active boolean)",
     "operator_tenant_owners: TABLE(name text, email text)",
     "operator_tenant_suspension: TABLE(at text, actor_name text, reason text)",
+    "operator_tenant_tills: \
+     TABLE(id uuid, name text, outlet_id uuid, outlet_name text, \
+     last_contact_at timestamp with time zone, failed_operations integer)",
     "operator_tenants: \
      TABLE(name text, created_at timestamp with time zone, subscription_tenant_id uuid, \
      subscription_trial_ends_at timestamp with time zone, \
@@ -70,6 +74,9 @@ const OPERATOR_FUNCTIONS: [&str; 11] = [
      subscription_suspension_ended_at timestamp with time zone, \
      subscription_grace_extended_to timestamp with time zone, \
      grace_ends_before timestamp with time zone)",
+    "operator_till_failed_operations: \
+     TABLE(id uuid, device_id uuid, device_name text, outlet_id uuid, outlet_name text, \
+     failed_at timestamp with time zone, code text)",
     "operator_unsuspend_tenant: text",
 ];
 // Every right of lumio_operator on a table, with the columns where it does not have the whole table.

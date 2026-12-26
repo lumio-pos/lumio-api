@@ -114,20 +114,23 @@ const IDENTITY_TABLES: [&str; 11] = [
     "reset_token",
 ];
 // What Lumio staff do with the data of tenants, which only lumio_operator may execute.
-const OPERATOR_FUNCTIONS: [&str; 11] = [
+const OPERATOR_FUNCTIONS: [&str; 14] = [
     "operator_extend_tenant",
     "operator_invoice_total",
     "operator_invoices",
     "operator_mark_invoice_paid",
     "operator_suspend_tenant",
     "operator_tenant_extension",
+    "operator_tenant_has_till",
     "operator_tenant_outlets",
     "operator_tenant_owners",
     "operator_tenant_suspension",
+    "operator_tenant_tills",
     "operator_tenants",
+    "operator_till_failed_operations",
     "operator_unsuspend_tenant",
 ];
-const IDENTITY_FUNCTIONS: [&str; 40] = [
+const IDENTITY_FUNCTIONS: [&str; 41] = [
     "identity_accept_invitation",
     "identity_billing_due_tenants",
     "identity_change_password",
@@ -166,6 +169,7 @@ const IDENTITY_FUNCTIONS: [&str; 40] = [
     "identity_revoke_staff_credentials",
     "identity_session_tenant",
     "identity_silent_devices",
+    "identity_solve_quarantined",
     "identity_start_registration",
     "identity_tenants_due_for_deletion",
 ];
@@ -1342,6 +1346,10 @@ async fn the_quarantine_keys_are_readable_for_the_current_tenant_and_the_operati
     for sql in [
         "select operation from sync_quarantine",
         "select code from sync_quarantine",
+        "select field from sync_quarantine",
+        "select op_type from sync_quarantine",
+        "select record_id from sync_quarantine",
+        "select solved_at from sync_quarantine",
         "select * from sync_quarantine",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
@@ -1607,6 +1615,10 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
          from sync_operation",
         "select * from sync_quarantine",
         "update sync_quarantine set code = 'E-200003'",
+        "update sync_quarantine set solved_at = now()",
+        "insert into sync_quarantine
+             (tenant_id, device_id, created_epoch, sequence, op_id, code, operation, solved_at)
+         select tenant_id, id, 'x', 1, gen_random_uuid(), 'E-200003', '{}', now() from device",
         "delete from sync_quarantine",
         "truncate sync_quarantine",
         "insert into sync_quarantine

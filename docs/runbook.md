@@ -377,6 +377,8 @@ A release without the suspension of a shop (added by LUM-357) lets a suspended s
 sudo -u postgres psql -X --dbname=lumio -c "select t.name, s.suspended_at, s.grace_extended_to from subscription s join tenant t on t.id = s.tenant_id where s.suspended_at is not null or s.grace_extended_to > now()"
 ```
 
+A release without till health (added by LUM-360) marks no failed operation as solved. One that a till sends again with success while it runs stays in the list of the console, also after you went forward. Nothing else is lost, and no step is needed.
+
 A release that adds a permission needs one more step, because an older binary's Owner holds only the names that binary knows. It refuses the Owner, with `E-130005`, every action on a role, or on a staff member whose role, that holds the new name. After a rollback to a release without `sales.manual-price` and `expenses.manage` (added by LUM-133 and LUM-136), run this and keep the list that it prints, each role with the names it had:
 
 ```

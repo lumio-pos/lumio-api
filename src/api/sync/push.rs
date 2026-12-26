@@ -314,6 +314,9 @@ pub(in crate::api) struct SyncOperationError {
     message: &'static str,
 }
 
+// The field of a reason that is about the operation as a whole.
+const ROOT_FIELD: &str = "_root";
+
 /// The reason the server refused to apply an operation as it is, before it becomes the result.
 #[derive(Clone)]
 pub(super) struct Refusal {
@@ -333,7 +336,12 @@ impl Refusal {
     }
 
     pub(super) fn root(code: SyncOperationErrorCode) -> Self {
-        Self::new(code, "_root".to_owned())
+        Self::new(code, ROOT_FIELD.to_owned())
+    }
+
+    /// The path of the part that is wrong, none when it is the operation as a whole.
+    pub(super) fn path(&self) -> Option<&str> {
+        Some(self.field.as_str()).filter(|field| *field != ROOT_FIELD)
     }
 
     pub(super) fn into_error(self) -> SyncOperationError {

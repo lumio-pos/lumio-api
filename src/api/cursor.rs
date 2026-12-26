@@ -1,6 +1,6 @@
 use axum::response::Response;
 use sea_orm::{
-    EntityTrait, ExprTrait, Order, QueryFilter, QueryOrder, QuerySelect, Select,
+    EntityTrait, ExprTrait, Order, QueryFilter, QueryOrder, QuerySelect, Select, Value,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
     sea_query::{Expr, Iden, SimpleExpr},
 };
@@ -130,6 +130,16 @@ impl CursorPaging {
             .order_by(at, order.clone())
             .order_by(id, order)
             .limit(self.limit + 1)
+    }
+
+    /// As `page`, for a function of the database that makes the page: the time and the id of the
+    /// place that it starts after, both null for the first page, and how many rows it returns.
+    pub(super) fn values(&self) -> [Value; 3] {
+        [
+            self.after.map(|after| after.at).into(),
+            self.after.map(|after| after.id).into(),
+            (self.limit + 1).into(),
+        ]
     }
 
     /// Cuts the extra row off `rows` and returns the `meta` of the page.

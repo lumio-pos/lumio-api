@@ -32,7 +32,7 @@ use super::{
     instant::is_utc_instant,
     push::{
         PushedOp, Refusal, SyncOperationErrorCode, SyncOperationFlag, SyncOperationResult,
-        SyncOperationStatus, SyncOperationType,
+        SyncOperationStatus, SyncOperationType, parse_uuid,
     },
     refund::{self, PushedRefund, RefundCreatePayload},
     sale::{self, SaleCreate, SaleCreatePayload},
@@ -340,7 +340,8 @@ impl<'a> Ingest<'a> {
     }
 
     // The row that acknowledges the operation goes in first, so an id that is applied already
-    // fails here, before the effect takes a lock or changes anything, and that is a clash.
+    // fails here, before the effect takes a lock on the stock or a shift or changes anything, and
+    // that is a clash.
     async fn write(
         &mut self,
         op: &PushedOp,
@@ -394,6 +395,8 @@ impl<'a> Ingest<'a> {
         }
     }
 
+    // An applied operation marks the failed operations that it solves in the same statement, because
+    // this runs for every sale and a call of its own would be one more round trip.
     async fn store(
         &self,
         op: &PushedOp,
@@ -407,7 +410,9 @@ impl<'a> Ingest<'a> {
                 "insert into sync_operation
                      (tenant_id, device_id, created_epoch, sequence, op_id, op_type, op_version,
                       payload_hash, outcome, code)
-                 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 returning case when outcome = 'applied'
+                     then identity_solve_quarantined(op_type, $11, op_id) end",
                 [
                     self.tx.tenant_id().into(),
                     self.device_id.into(),
@@ -423,6 +428,7 @@ impl<'a> Ingest<'a> {
                     op.hash.clone().into(),
                     outcome.into(),
                     code.map(str::to_owned).into(),
+                    record_id(op).into(),
                 ],
             ))
             .await?;
@@ -560,9 +566,10 @@ impl<'a> Ingest<'a> {
                 DbBackend::Postgres,
                 "insert into sync_quarantine
                      (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
-                      op_created_at, operation, payload_hash, stored_bytes)
+                      op_created_at, operation, payload_hash, stored_bytes, field, op_type,
+                      record_id)
                  values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::text::jsonb, $10,
-                         pg_column_size($9::text::jsonb) + 1024)
+                         pg_column_size($9::text::jsonb) + 1024, $11, $12, $13)
                  returning stored_bytes::bigint as bytes",
                 [
                     self.tx.tenant_id().into(),
@@ -575,6 +582,9 @@ impl<'a> Ingest<'a> {
                     created_at.filter(|_| instant).map(str::to_owned).into(),
                     stored.into(),
                     op.hash.clone().into(),
+                    refusal.path().map(str::to_owned).into(),
+                    clean_text(&op.operation.op_type).into(),
+                    record_id(op).into(),
                 ],
             ))
             .await
@@ -645,6 +655,36 @@ fn clean_text(value: &Value) -> Option<String> {
         .as_str()
         .filter(|text| text.chars().count() <= MAX_TEXT_LEN && !text.chars().any(char::is_control))
         .map(str::to_owned)
+}
+
+// The id of the sale, the shift, the movement or the refund that an operation is about. It is what
+// an operation that is sent again under a new id shares with the one that was set aside. A type that
+// the server does not know calls the id of its record `id`, in the payload field that has its name in
+// camel case. The server keeps no id of a `staff_lock.report`.
+fn record_id(op: &PushedOp) -> Option<Uuid> {
+    let kind = clean_text(&op.operation.op_type)?;
+    let field = match SyncOperationType::parse(&kind) {
+        Some(SyncOperationType::StaffLockReport) => return None,
+        Some(SyncOperationType::ShiftOpen | SyncOperationType::ShiftClose) => "shiftId",
+        Some(SyncOperationType::CashMovementCreate) => "movementId",
+        Some(SyncOperationType::SaleCreate | SyncOperationType::RefundCreate) | None => "id",
+    };
+    op.raw
+        .get(camel_case(&kind))?
+        .get(field)?
+        .as_str()
+        .and_then(parse_uuid)
+}
+
+fn camel_case(kind: &str) -> String {
+    let mut words = kind.split(['.', '_']);
+    let mut name = words.next().unwrap_or_default().to_owned();
+    for word in words {
+        let mut letters = word.chars();
+        name.extend(letters.next().map(|first| first.to_ascii_uppercase()));
+        name.push_str(letters.as_str());
+    }
+    name
 }
 
 // What an operation asks for, once its type, version and payload have passed.

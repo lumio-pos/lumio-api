@@ -52,6 +52,7 @@ async fn every_route_refuses_a_role_that_is_not_owner() {
         "invoices.mark-paid",
         "tenants.extend",
         "audit.view",
+        "tills.view",
     ];
     let staff = p.staff(&everything).await;
 
@@ -470,7 +471,8 @@ async fn the_list_is_by_name_and_holds_the_owner_role_with_every_permission() {
             "invoices.view",
             "invoices.mark-paid",
             "tenants.extend",
-            "audit.view"
+            "audit.view",
+            "tills.view"
         ])
     );
 }
