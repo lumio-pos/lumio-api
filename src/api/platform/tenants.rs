@@ -1,5 +1,5 @@
 // The shops and their state (`docs/contract/platform.md`). The functions that this calls are in
-// migrations/20261224700006_read_platform_tenants.sql and 20261225000006_suspend_tenant.sql. Every member of the Lumio staff reads both
+// migrations/20261224700006_read_platform_tenants.sql and 20261226000003_suspend_tenant.sql. Every member of the Lumio staff reads both
 // answers, whatever the role, so neither may hold an invoice, an amount or a sale.
 
 use axum::{Json, extract::Path, response::Response};
