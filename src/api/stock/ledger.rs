@@ -22,10 +22,10 @@ use sea_orm::{
     prelude::{TimeDate, TimeDateTimeWithTimeZone, Uuid},
 };
 
-use super::not_an_instant;
 use crate::{
     api::{
         error::{ApiError, database_error, sqlstate},
+        fields::not_an_instant,
         sync::instant::{CLOCK_AHEAD, STOCK_BEHIND},
     },
     db::{TenantTx, entity::item},
@@ -271,7 +271,7 @@ pub(super) async fn till_clock(
             .await
             .map_err(|error| match sqlstate(&error) {
                 // Class 22 is a data exception.
-                Some(state) if state.starts_with("22") => not_an_instant(),
+                Some(state) if state.starts_with("22") => not_an_instant("occurredAt"),
                 _ => database_error(error).into(),
             })?;
     Ok(in_window.then_some(clock))

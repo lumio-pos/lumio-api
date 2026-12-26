@@ -16,7 +16,7 @@ use utoipa::{
     },
 };
 
-use super::{ConsoleMissing, ReadRefused, principal::PlatformPrincipal};
+use super::{ConsoleMissing, OwnerWriteRefused, ReadRefused, principal::PlatformPrincipal};
 use crate::{
     api::{
         create,
@@ -187,23 +187,6 @@ pub(super) struct PlatformRoleUpdate {
     #[schema(schema_with = shown_permissions)]
     shown_permissions: Option<Vec<String>>,
 }
-
-response_examples!(
-    CreateRoleRefused,
-    "A request from another site or without a matching CSRF token (`E-110007`), or a staff member who is not an Owner (`E-110011`).",
-    [
-        (
-            "crossSite",
-            "The request comes from another site.",
-            ApiError::CrossSiteRequest
-        ),
-        (
-            "notOwner",
-            "The staff member is not an Owner.",
-            ApiError::PermissionDenied
-        ),
-    ]
-);
 
 response_examples!(
     ChangeRoleRefused,
@@ -409,7 +392,7 @@ pub(super) async fn list_platform_roles(
         (status = OK, description = "The `id` and the values repeat an earlier create, so the stored role is returned and nothing changed.", body = PlatformRoleBody),
         (status = BAD_REQUEST, response = inline(InvalidBodyRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(CreateRoleRefused)),
+        (status = FORBIDDEN, response = inline(OwnerWriteRefused)),
         (status = NOT_FOUND, response = inline(ConsoleMissing)),
         (status = CONFLICT, response = inline(CreateRoleConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),

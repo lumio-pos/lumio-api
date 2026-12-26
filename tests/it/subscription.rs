@@ -137,6 +137,7 @@ async fn a_new_business_is_in_a_30_day_trial_that_cookie_and_bearer_callers_read
             "sellingAllowed": true,
             "stateEndsAt": f.time("trial_ends_at").await,
             "changedAt": f.time("created_at").await,
+            "suspendedAt": null,
         })
     );
 }
@@ -270,6 +271,7 @@ async fn the_state_follows_the_stored_dates() {
                 None => Value::Null,
             },
             "changedAt": f.time(case.changed_at).await,
+            "suspendedAt": null,
         });
         for reply in [
             f.status_by_cookie(&web.cookie).await,

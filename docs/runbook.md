@@ -371,6 +371,12 @@ The VM keeps three releases. An older one is still on its GitHub Release.
 
 Never roll back to `v0.1.0` once a shop sells with the release after it (`select count(*) from sale` is above 0). Fix forward with a patch release. `v0.1.0` starts on the newer schema, but the tills then send and expect what it does not know: it parks a pushed `refund.create` for good (`E-200002`), gives the `cash_refund` of a refund an id of its own, so the till counts that cash twice, sends every item again without `saleKind`, and counts the amount of a top-up as sales. Settled by the session on 23 December 2026 (LUM-155). A discount of the kind `buy_get` closes this way back too, before any sale: `v0.1.0` does not know the kind, so `/discounts` and the pull of every till of that shop answer 500 while one is stored, and it cannot be switched off there.
 
+A release without the suspension of a shop (added by LUM-357) lets a suspended shop sell and write again, and its console neither shows nor ends a suspension. The data of such a shop is still not deleted, and the suspension counts again once you go forward. Tell every Owner which shops it is about:
+
+```
+sudo -u postgres psql -X --dbname=lumio -c "select t.name, s.suspended_at from subscription s join tenant t on t.id = s.tenant_id where s.suspended_at is not null"
+```
+
 A release that adds a permission needs one more step, because an older binary's Owner holds only the names that binary knows. It refuses the Owner, with `E-130005`, every action on a role, or on a staff member whose role, that holds the new name. After a rollback to a release without `sales.manual-price` and `expenses.manage` (added by LUM-133 and LUM-136), run this and keep the list that it prints, each role with the names it had:
 
 ```
@@ -468,6 +474,7 @@ After a restore:
 - A till sends the operations and the stock records of the lost minutes again after its next pull (`docs/contract/sync.md`, "pullChanges", "Restore"). It keeps them for 14 days (`contract/questions.md`, row 12).
 - The operations of a till that enrolled again after the restore point are quarantined (`E-200003`) and are in no report: look for them in `sync_quarantine`. A till that enrolled for the first time after it needs a code for a new device. What it had not sent is quarantined the same way, and what it had sent stays on the till only.
 - A payment entered after the restore point is undone, so the shop can be in `read_only` again. Look up each transfer on the bank statement as in "lumio-admin" and run `mark-invoice-paid` again for each invoice that is still `open`. When the number no longer exists, replace the `where` condition of the query with `i.buyer_name = '<shop name>'` and use the open invoice of that shop, which the hourly job issues again if it was lost. When the command then says that the transfer date is before the invoice was issued, pass its `issued_on`.
+- A suspension that started or ended after the restore point is undone, so a suspended shop can sell again, or a shop that was released is stopped again. The log of that time is gone, so ask every Owner which shops they suspended or released since the restore point, and repeat it on the console.
 - Nobody has access to the console of Lumio staff after a restore, because the restore brings back people who were removed since. The log of the lost time is gone too, so ask every Owner whom they removed or gave another role since the restore point. Run `owner-link` for yourself ("lumio-admin"), remove those people again, check the role of each person and what each role may do, then send the others a new link.
 - Run the smoke test.
 

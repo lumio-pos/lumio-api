@@ -1,10 +1,10 @@
 // The shops and their state (`docs/contract/platform.md`). The functions that this calls are in
-// migrations/20261224700006_read_platform_tenants.sql. Every member of the Lumio staff reads both
+// migrations/20261224700006_read_platform_tenants.sql and 20261226000003_suspend_tenant.sql. Every member of the Lumio staff reads both
 // answers, whatever the role, so neither may hold an invoice, an amount or a sale.
 
 use axum::{Json, extract::Path, response::Response};
 use sea_orm::{
-    DbBackend, FromQueryResult, Statement,
+    ConnectionTrait, DbBackend, FromQueryResult, Statement,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
 };
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use super::{ConsoleMissing, principal::PlatformPrincipal};
 use crate::{
     api::{
         billing::{self, Subscription},
-        envelope::{Meta, array_result, object_result, success_body},
+        envelope::{Meta, array_result, nullable_result, object_result, success_body},
         error::{
             ApiError, CrossSiteRequest, DatabaseUnavailable, Internal, InvalidQueryRequest,
             NotSignedIn, database_error, response_examples,
@@ -57,7 +57,7 @@ pub(super) struct PlatformTenant {
 fn subscription_status() -> Schema {
     object_result(
         SubscriptionStatus::name(),
-        "The subscription state of the shop now, as `getSubscriptionStatus` returns it to the shop.",
+        "The subscription state of the shop now. It is what `getSubscriptionStatus` returns to the shop, unless the shop is suspended: then the shop gets `read_only`, and `state`, `stateEndsAt` and `changedAt` here are those that its dates give.",
         subscription::example(),
     )
 }
@@ -103,6 +103,21 @@ pub(super) struct PlatformTenantOwner {
     email: String,
 }
 
+/// Why a shop is suspended, and by whom.
+#[derive(FromQueryResult, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PlatformTenantSuspension {
+    /// When the suspension started.
+    #[schema(format = DateTime, examples("2027-01-10T09:00:00.000Z"))]
+    at: String,
+    /// The name of the member of the Lumio staff at that time.
+    #[schema(min_length = 1, max_length = 100, examples("Rina"))]
+    actor_name: String,
+    /// Why, in the words of that person. The shop never gets it.
+    #[schema(min_length = 1, max_length = 200, examples("Transfer was reversed"))]
+    reason: String,
+}
+
 /// A shop with what Lumio staff need to answer it.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -126,12 +141,14 @@ pub(super) struct PlatformTenantDetail {
     outlets: Vec<PlatformTenantOutlet>,
     #[schema(schema_with = owners)]
     owners: Vec<PlatformTenantOwner>,
+    #[schema(required = true, schema_with = suspension)]
+    suspension: Option<PlatformTenantSuspension>,
 }
 
 fn subscription() -> Schema {
     object_result(
         Subscription::name(),
-        "The subscription of the shop now, as `getSubscription` returns it to the shop. It holds no amount.",
+        "The subscription of the shop now, as `getSubscription` returns it to the shop, with one difference: while the shop is suspended, `status` and `graceEndsAt` are those that its dates give. It holds no amount.",
         billing::subscription_example(),
     )
 }
@@ -163,6 +180,14 @@ fn owners_example() -> Value {
     json!([{"name": "Siti", "email": "siti@example.com"}])
 }
 
+fn suspension() -> Schema {
+    nullable_result(
+        PlatformTenantSuspension::name(),
+        "The suspension that runs now. Null while the shop is not suspended.",
+        Value::Null,
+    )
+}
+
 success_body!(
     pub(super) PlatformTenantListBody,
     "Body of a successful response that returns shops.",
@@ -188,9 +213,34 @@ success_body!(
             "subscription": billing::subscription_example(),
             "outlets": outlets_example(),
             "owners": owners_example(),
+            "suspension": null,
         })
     )
 );
+
+/// The state of a shop as the list filters by it: the one that the dates of the shop give, or `suspended`, whatever the dates give.
+#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum PlatformTenantState {
+    Trial,
+    Active,
+    Grace,
+    ReadOnly,
+    Suspended,
+}
+
+impl PlatformTenantState {
+    // The text that `subscription_state` in the database gives.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Trial => "trial",
+            Self::Active => "active",
+            Self::Grace => "grace",
+            Self::ReadOnly => "read_only",
+            Self::Suspended => "suspended",
+        }
+    }
+}
 
 /// Query of `listPlatformTenants`.
 #[derive(Deserialize, IntoParams)]
@@ -200,6 +250,9 @@ pub(super) struct PlatformTenantListQuery {
     /// Only the shops with this text in their name or in the number of one of their invoices, in any letter case. `%` and `_` mean themselves. An empty text is no filter.
     #[param(example = "siti")]
     search: Option<String>,
+    /// Only the shops in this state now. A suspended shop is in `suspended` alone. Absent lists every shop.
+    #[param(inline, example = "grace")]
+    state: Option<PlatformTenantState>,
     /// The page, counted from 1. Default 1.
     #[param(minimum = 1, example = 1)]
     page: Option<u64>,
@@ -212,7 +265,7 @@ pub(super) struct PlatformTenantListQuery {
 }
 
 response_examples!(
-    PlatformTenantMissing,
+    pub(super) PlatformTenantMissing,
     "The shop does not exist, or is deleted (`E-700011`), or the request is not on the host of the console, or the console is off (`E-100002`).",
     [
         (
@@ -237,13 +290,13 @@ struct TenantRow {
     subscription: SubscriptionRow,
 }
 
-// The shops that the pattern `$1` matches. `operator_tenants` does not count the outlets, because it
-// makes a row for every match, to count and to order them. Here they are counted for the shops up
-// to the end of the page, the ones that `offset` skips included.
+// The shops that the pattern `$1` matches, in the state `$2`. `operator_tenants` does not count the
+// outlets, because it makes a row for every match, to count and to order them. Here they are counted
+// for the shops up to the end of the page, the ones that `offset` skips included.
 const LISTED: &str = "select *,
         (select count(*) from operator_tenant_outlets(subscription_tenant_id) where is_active)
             as active_outlets
-     from operator_tenants(null, $1)";
+     from operator_tenants(null, $1, $2)";
 
 // A row of `LISTED`.
 #[derive(FromQueryResult)]
@@ -260,7 +313,7 @@ impl From<ListedRow> for PlatformTenant {
             id: tenant.subscription.tenant_id.to_string(),
             name: tenant.name,
             created_at: utc_text(tenant.created_at),
-            subscription_status: subscription::status(
+            subscription_status: subscription::status_for_console(
                 &tenant.subscription,
                 TimeDateTimeWithTimeZone::now_utc(),
             ),
@@ -274,13 +327,63 @@ fn of_tenant(sql: &str, tenant_id: Uuid) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, [tenant_id.into()])
 }
 
+/// The shop with everything of the detail, as the transaction sees it.
+pub(super) async fn read_detail(
+    tx: &impl ConnectionTrait,
+    tenant_id: Uuid,
+) -> Result<PlatformTenantDetail, ApiError> {
+    let tenant = TenantRow::find_by_statement(of_tenant(
+        "select * from operator_tenants($1, null)",
+        tenant_id,
+    ))
+    .one(tx)
+    .await
+    .map_err(database_error)?
+    .ok_or(ApiError::PlatformTenantNotFound)?;
+    let outlets = PlatformTenantOutlet::find_by_statement(of_tenant(
+        "select id::text, name, is_active from operator_tenant_outlets($1)
+         order by is_active desc, lower(name), id",
+        tenant_id,
+    ))
+    .all(tx)
+    .await
+    .map_err(database_error)?;
+    let owners = PlatformTenantOwner::find_by_statement(of_tenant(
+        "select * from operator_tenant_owners($1) order by lower(name), email",
+        tenant_id,
+    ))
+    .all(tx)
+    .await
+    .map_err(database_error)?;
+    let suspension = PlatformTenantSuspension::find_by_statement(of_tenant(
+        "select * from operator_tenant_suspension($1)",
+        tenant_id,
+    ))
+    .one(tx)
+    .await
+    .map_err(database_error)?;
+
+    let active = outlets.iter().filter(|outlet| outlet.is_active).count();
+    let status =
+        subscription::status_for_console(&tenant.subscription, TimeDateTimeWithTimeZone::now_utc());
+    Ok(PlatformTenantDetail {
+        id: tenant_id.to_string(),
+        name: tenant.name,
+        created_at: utc_text(tenant.created_at),
+        subscription: billing::subscription_of(tenant.subscription, status, active as u64)?,
+        outlets,
+        owners,
+        suspension,
+    })
+}
+
 #[utoipa::path(
     get,
     path = "/platform/tenants",
     operation_id = "listPlatformTenants",
     tag = crate::api::PLATFORM_TAG,
     summary = "List the shops",
-    description = "Returns one page of the shops, by name unless `sort` says otherwise. Every signed-in staff member may call it, and search by an invoice number too, because a row holds no invoice and no amount. A deleted shop is not listed.",
+    description = "Returns one page of the shops, by name unless `sort` says otherwise. The filters combine with and. Every signed-in staff member may call it, and search by an invoice number too, because a row holds no invoice and no amount. A deleted shop is not listed.",
     params(PlatformTenantListQuery),
     security(("platformSession" = [])),
     responses(
@@ -315,7 +418,10 @@ pub(super) async fn list_platform_tenants(
             &tx,
             LISTED,
             &sort.order_by("subscription_tenant_id"),
-            vec![pattern.into()],
+            vec![
+                pattern.into(),
+                query.state.map(PlatformTenantState::name).into(),
+            ],
         )
         .await?;
     tx.commit().await.map_err(database_error)?;
@@ -357,41 +463,7 @@ pub(super) async fn get_platform_tenant(
         .begin_snapshot()
         .await
         .map_err(database_error)?;
-    let tenant = TenantRow::find_by_statement(of_tenant(
-        "select * from operator_tenants($1, null)",
-        tenant_id,
-    ))
-    .one(&tx)
-    .await
-    .map_err(database_error)?
-    .ok_or(ApiError::PlatformTenantNotFound)?;
-    let outlets = PlatformTenantOutlet::find_by_statement(of_tenant(
-        "select id::text, name, is_active from operator_tenant_outlets($1)
-         order by is_active desc, lower(name), id",
-        tenant_id,
-    ))
-    .all(&tx)
-    .await
-    .map_err(database_error)?;
-    let owners = PlatformTenantOwner::find_by_statement(of_tenant(
-        "select * from operator_tenant_owners($1) order by lower(name), email",
-        tenant_id,
-    ))
-    .all(&tx)
-    .await
-    .map_err(database_error)?;
+    let tenant = read_detail(&tx, tenant_id).await?;
     tx.commit().await.map_err(database_error)?;
-
-    let active = outlets.iter().filter(|outlet| outlet.is_active).count();
-    Ok(Json(PlatformTenantDetailBody::new(
-        PlatformTenantDetail {
-            id: tenant_id.to_string(),
-            name: tenant.name,
-            created_at: utc_text(tenant.created_at),
-            subscription: billing::subscription_of(tenant.subscription, active as u64)?,
-            outlets,
-            owners,
-        },
-        Meta::default(),
-    )))
+    Ok(Json(PlatformTenantDetailBody::new(tenant, Meta::default())))
 }

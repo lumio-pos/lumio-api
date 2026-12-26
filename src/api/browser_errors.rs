@@ -20,6 +20,7 @@ use super::{
         CrossSiteRequest, InvalidBodyRequest, PayloadTooLarge, RateLimited, invalid_field,
         rate_limited,
     },
+    fields::not_an_instant,
     json::ApiJson,
     rate_limit::RateLimiter,
     sync::instant::is_utc_instant,
@@ -178,11 +179,7 @@ fn validate(report: &BrowserErrorReport) -> Result<(), Response> {
         ));
     }
     if !is_utc_instant(&report.occurred_at) {
-        return Err(invalid_field(
-            "occurredAt",
-            "`occurredAt` must be an RFC 3339 instant in UTC, such as `2026-12-21T09:30:00.000Z`."
-                .to_owned(),
-        ));
+        return Err(not_an_instant("occurredAt"));
     }
     Ok(())
 }

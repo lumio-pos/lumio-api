@@ -331,7 +331,7 @@ impl TryFrom<InvoiceRow> for PlatformInvoice {
             tenant: PlatformInvoiceTenant {
                 id: row.subscription.tenant_id.to_string(),
                 name: row.tenant_name,
-                subscription_status: subscription::status(
+                subscription_status: subscription::status_for_console(
                     &row.subscription,
                     TimeDateTimeWithTimeZone::now_utc(),
                 ),

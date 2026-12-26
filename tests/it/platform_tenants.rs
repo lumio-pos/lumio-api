@@ -352,6 +352,7 @@ async fn no_role_sees_a_sale_or_an_amount_of_a_shop() {
             "subscriptionStatus.sellingAllowed",
             "subscriptionStatus.state",
             "subscriptionStatus.stateEndsAt",
+            "subscriptionStatus.suspendedAt",
         ]
     );
     assert_eq!(
@@ -379,7 +380,9 @@ async fn no_role_sees_a_sale_or_an_amount_of_a_shop() {
             "subscription.status.sellingAllowed",
             "subscription.status.state",
             "subscription.status.stateEndsAt",
+            "subscription.status.suspendedAt",
             "subscription.trialEndsAt",
+            "suspension",
         ]
     );
     // An Owner of the console holds every permission and gets the same answers.

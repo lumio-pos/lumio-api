@@ -114,13 +114,16 @@ const IDENTITY_TABLES: [&str; 11] = [
     "reset_token",
 ];
 // What Lumio staff do with the data of tenants, which only lumio_operator may execute.
-const OPERATOR_FUNCTIONS: [&str; 6] = [
+const OPERATOR_FUNCTIONS: [&str; 9] = [
     "operator_invoice_total",
     "operator_invoices",
     "operator_mark_invoice_paid",
+    "operator_suspend_tenant",
     "operator_tenant_outlets",
     "operator_tenant_owners",
+    "operator_tenant_suspension",
     "operator_tenants",
+    "operator_unsuspend_tenant",
 ];
 const IDENTITY_FUNCTIONS: [&str; 40] = [
     "identity_accept_invitation",
@@ -1965,7 +1968,12 @@ async fn the_app_role_can_only_read_the_subscription_and_choose_its_interval() {
         "insert into subscription (tenant_id, trial_ends_at) values ($1, now())",
         "update subscription set trial_ends_at = now() + interval '1 year'",
         "update subscription set current_period_start = now(), current_period_end = now() + interval '1 day'",
+        "update subscription set suspended_at = now()",
+        "update subscription set suspended_at = null",
+        "update subscription set suspension_ended_at = now()",
         "delete from subscription",
+        // The tenant learns when it was suspended, and not why or by whom.
+        "select reason from tenant_suspension",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -5487,6 +5495,7 @@ async fn seed_identity_rows(superuser: &mut PgConnection, h: &Hierarchy) {
          from outlet o, staff s where o.tenant_id = $1 and s.tenant_id = $1",
         "update item set current_recipe_version_id = (
              select id from recipe_version where tenant_id = $1) where tenant_id = $1",
+        "insert into tenant_suspension (tenant_id, actor, reason) values ($1, 'Rina', 'Made up')",
     ] {
         sqlx::query(sql)
             .bind(h.tenant)
@@ -5514,9 +5523,8 @@ async fn set_deletion_in(superuser: &mut PgConnection, tenant: Uuid, micros: i64
     .await
     .unwrap();
     let exact: bool = sqlx::query_scalar(
-        "select identity_deletion_at(trial_ends_at, current_period_start, current_period_end, now())
-                = now() + $2 * interval '1 microsecond'
-         from subscription where tenant_id = $1",
+        "select identity_deletion_at(s, now()) = now() + $2 * interval '1 microsecond'
+         from subscription s where tenant_id = $1",
     )
     .bind(tenant)
     .bind(micros as f64)
@@ -5594,7 +5602,7 @@ async fn only_a_tenant_that_was_read_only_for_12_months_is_deleted() {
     let mut superuser = test_db.connect("postgres").await;
     test_db.lift_subscription_date_floor().await;
     // One tenant for each state that the instant table of
-    // `the_deletion_instant_is_12_months_after_read_only_starts_and_null_before` covers in full: the
+    // `the_state_and_the_deletion_instant_of_the_database_are_those_of_the_api` covers in full: the
     // trial, the start and the end of the paid period, and whether the tenant is due.
     for (trial, start, end, due) in [
         // A paid period that runs, long after the trial.
@@ -5631,116 +5639,121 @@ async fn only_a_tenant_that_was_read_only_for_12_months_is_deleted() {
     }
 }
 
-// The rule is the twin of `status` in src/api/subscription.rs, so each case is one of its unit tests.
+// The rules are the twin of src/api/subscription.rs, so each case is one of its unit tests.
 #[tokio::test]
-async fn the_deletion_instant_is_12_months_after_read_only_starts_and_null_before() {
+async fn the_state_and_the_deletion_instant_of_the_database_are_those_of_the_api() {
+    const TRIAL: &str = r#""trial_ends_at": "2027-01-18T09:00:00Z""#;
+    const PAID: &str = r#""trial_ends_at": "2027-01-18T09:00:00Z",
+        "current_period_start": "2027-01-18T09:00:00Z",
+        "current_period_end": "2027-02-18T09:00:00Z""#;
+    // A period that ended before the trial did leaves the trial end as the lapse.
+    const EARLY: &str = r#""trial_ends_at": "2027-03-01T00:00:00Z",
+        "current_period_start": "2027-01-01T00:00:00Z",
+        "current_period_end": "2027-02-01T00:00:00Z""#;
+    // A period that has not started covers nothing, so it does not extend the grace.
+    const LATER: &str = r#""trial_ends_at": "2027-01-18T09:00:00Z",
+        "current_period_start": "2027-06-01T00:00:00Z",
+        "current_period_end": "2027-07-01T00:00:00Z""#;
+    // 2029 has no 29 February, so the last day of the month stands in, as in the API.
+    const LEAP: &str = r#""trial_ends_at": "2028-02-22T10:00:00Z""#;
+    const SUSPENDED: &str = r#""trial_ends_at": "2027-01-18T09:00:00Z",
+        "suspended_at": "2027-01-10T00:00:00Z""#;
+    // 30 days after the end of the suspension is a millisecond after the 12 months.
+    const ENDED: &str = r#""trial_ends_at": "2027-01-18T09:00:00Z",
+        "suspension_ended_at": "2027-12-26T09:00:00.001Z""#;
+    const ENDED_EARLY: &str = r#""trial_ends_at": "2027-01-18T09:00:00Z",
+        "suspension_ended_at": "2027-01-10T00:00:00Z""#;
+
     let test_db = TestDb::start().await;
     let mut superuser = test_db.connect("postgres").await;
-    // trial end, period start, period end, now, the instant or null.
+    // The dates, now, the state, the deletion instant or null.
     let cases = [
-        // The trial alone: grace to 168 hours after it, then read_only.
+        (TRIAL, "2027-01-18T08:59:59.999999Z", "trial", None),
+        (TRIAL, "2027-01-18T09:00:00Z", "grace", None),
+        (TRIAL, "2027-01-25T08:59:59.999999Z", "grace", None),
         (
-            "2027-01-18T09:00:00Z",
-            None,
-            None,
-            "2027-01-18T08:59:59.999999Z",
-            None,
-        ),
-        (
-            "2027-01-18T09:00:00Z",
-            None,
-            None,
-            "2027-01-25T08:59:59.999999Z",
-            None,
-        ),
-        (
-            "2027-01-18T09:00:00Z",
-            None,
-            None,
+            TRIAL,
             "2027-01-25T09:00:00Z",
+            "read_only",
             Some("2028-01-25T09:00:00.000Z"),
         ),
         (
-            "2027-01-18T09:00:00Z",
-            None,
-            None,
+            TRIAL,
             "2040-01-01T00:00:00Z",
+            "read_only",
             Some("2028-01-25T09:00:00.000Z"),
         ),
-        // A paid period: active inside it, grace for 168 hours after its end.
+        (PAID, "2027-01-18T08:59:59.999999Z", "trial", None),
+        (PAID, "2027-01-18T09:00:00Z", "active", None),
+        (PAID, "2027-02-18T08:59:59.999999Z", "active", None),
+        (PAID, "2027-02-18T09:00:00Z", "grace", None),
+        (PAID, "2027-02-25T08:59:59.999999Z", "grace", None),
         (
-            "2027-01-18T09:00:00Z",
-            Some("2027-01-18T09:00:00Z"),
-            Some("2027-02-18T09:00:00Z"),
-            "2027-02-18T08:59:59.999999Z",
-            None,
-        ),
-        (
-            "2027-01-18T09:00:00Z",
-            Some("2027-01-18T09:00:00Z"),
-            Some("2027-02-18T09:00:00Z"),
-            "2027-02-25T08:59:59.999999Z",
-            None,
-        ),
-        (
-            "2027-01-18T09:00:00Z",
-            Some("2027-01-18T09:00:00Z"),
-            Some("2027-02-18T09:00:00Z"),
+            PAID,
             "2027-02-25T09:00:00Z",
+            "read_only",
             Some("2028-02-25T09:00:00.000Z"),
         ),
-        // A period that ended before the trial did leaves the trial end as the lapse.
+        (EARLY, "2027-02-15T00:00:00Z", "trial", None),
+        (EARLY, "2027-03-01T00:00:00Z", "grace", None),
         (
-            "2027-03-01T00:00:00Z",
-            Some("2027-01-01T00:00:00Z"),
-            Some("2027-02-01T00:00:00Z"),
+            EARLY,
             "2027-03-08T00:00:00Z",
+            "read_only",
             Some("2028-03-08T00:00:00.000Z"),
         ),
-        // A period that has not started covers nothing, so it does not extend the grace.
+        (LATER, "2027-01-25T08:59:59.999999Z", "grace", None),
         (
-            "2027-01-18T09:00:00Z",
-            Some("2027-06-01T00:00:00Z"),
-            Some("2027-07-01T00:00:00Z"),
+            LATER,
             "2027-01-25T09:00:00Z",
+            "read_only",
             Some("2028-01-25T09:00:00.000Z"),
         ),
-        // 2029 has no 29 February, so the last day of the month stands in, as in the API.
+        (LATER, "2027-06-01T00:00:00Z", "active", None),
         (
-            "2028-02-22T10:00:00Z",
-            None,
-            None,
+            LEAP,
             "2028-02-29T10:00:00Z",
+            "read_only",
             Some("2029-02-28T10:00:00.000Z"),
         ),
+        (SUSPENDED, "2027-01-11T00:00:00Z", "suspended", None),
+        (SUSPENDED, "2027-01-20T00:00:00Z", "suspended", None),
+        (SUSPENDED, "2040-01-01T00:00:00Z", "suspended", None),
+        (ENDED_EARLY, "2027-01-11T00:00:00Z", "trial", None),
+        (
+            ENDED_EARLY,
+            "2027-01-25T09:00:00Z",
+            "read_only",
+            Some("2028-01-25T09:00:00.000Z"),
+        ),
+        (
+            ENDED,
+            "2027-12-27T00:00:00Z",
+            "read_only",
+            Some("2028-01-25T09:00:00.001Z"),
+        ),
     ];
-    for (trial, start, end, now, expected) in cases {
-        let at: Option<String> = sqlx::query_scalar(
-            "select identity_utc_text(identity_deletion_at(
-                 $1::timestamptz, $2::timestamptz, $3::timestamptz, $4::timestamptz))",
-        )
-        .bind(trial)
-        .bind(start)
-        .bind(end)
-        .bind(now)
-        .fetch_one(&mut superuser)
-        .await
-        .unwrap();
-        assert_eq!(
-            at.as_deref(),
-            expected,
-            "{trial} {start:?} {end:?} at {now}"
-        );
-    }
     // The answer does not follow the session time zone.
-    run(&mut superuser, "set timezone = 'Asia/Jayapura'").await;
-    let at: String = scalar(
-        &mut superuser,
-        "select identity_utc_text(identity_deletion_at(
-             '2027-01-18T09:00:00Z', null, null, '2027-01-25T09:00:00Z'))",
-    )
-    .await;
-    assert_eq!(at, "2028-01-25T09:00:00.000Z");
+    for zone in ["UTC", "Asia/Jayapura"] {
+        run(&mut superuser, &format!("set timezone = '{zone}'")).await;
+        for (dates, now, state, deletion) in cases {
+            let answer: (String, Option<String>) = sqlx::query_as(
+                "select subscription_state(s, $2::timestamptz),
+                        identity_utc_text(identity_deletion_at(s, $2::timestamptz))
+                 from jsonb_populate_record(null::subscription, $1::jsonb) s",
+            )
+            .bind(format!("{{{dates}}}"))
+            .bind(now)
+            .fetch_one(&mut superuser)
+            .await
+            .unwrap();
+            assert_eq!(
+                (answer.0.as_str(), answer.1.as_deref()),
+                (state, deletion),
+                "{dates} at {now} in {zone}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

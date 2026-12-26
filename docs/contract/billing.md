@@ -1,6 +1,6 @@
 # Billing and subscription contract draft
 
-Release 1, built, except "Extension and suspension" and the field `suspendedAt` (LUM-357). Paths, envelope, shared failures, paging and money follow [conventions.md](conventions.md). Error codes use block `12` (billing).
+Release 1, built, except the extension in "Extension and suspension" (LUM-357). Paths, envelope, shared failures, paging and money follow [conventions.md](conventions.md). Error codes use block `12` (billing).
 
 ## Scope
 
@@ -29,7 +29,7 @@ What any signed-in client needs to know. No prices, no links. The sync pull (`Sy
 | `sellingAllowed` | boolean | required | | The subscription's answer to "may a cashier start a sale". It covers the subscription only. A device can still be locked or revoked, see `deviceSellingAllowed` (revoked) and `offlineLockAt` (locked) in `sync.md`, "SyncDeviceState". Clients read this flag and never derive it from `state`. |
 | `stateEndsAt` | string, date-time | nullable | | When the current state ends unless the tenant pays: end of trial, end of paid period or end of grace. `null` in `read_only`. |
 | `changedAt` | string, date-time | required | | When the state last changed. After a suspension ends it is the instant that the dates give again, which can be earlier than before. |
-| `suspendedAt` | string, date-time | nullable | | When Lumio staff suspended the tenant. `null` while it is not suspended. See "Extension and suspension". Not built yet (LUM-357). |
+| `suspendedAt` | string, date-time | nullable | | When Lumio staff suspended the tenant. `null` while it is not suspended. See "Extension and suspension". |
 
 `SubscriptionState` values and what each means for selling:
 
@@ -226,7 +226,7 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 - No operation of this file marks an invoice paid. Lumio staff do it with `markPlatformInvoicePaid` (`platform.md`) or with the server command below. A tenant can pay but cannot mark its own invoice paid.
 - The sign-in and the routes of Lumio staff are in `platform.md`.
 - No operation is made to create an invoice. An hourly job issues and amends invoices (apalis, team item 6), so an outlet change can take an hour to show. `updateSubscriptionInterval` does both at once when the interval changes, so a client reads the invoices again after it.
-- No operation of a tenant extends a trial or a grace period, or suspends the tenant. Lumio staff do it with `extendPlatformTenant`, `suspendPlatformTenant` and `unsuspendPlatformTenant` (`platform.md`, not built yet).
+- No operation of a tenant extends a trial or a grace period, or suspends the tenant. Lumio staff do it with `extendPlatformTenant`, `suspendPlatformTenant` and `unsuspendPlatformTenant` (`platform.md`). The first is not built yet.
 - No add-on operation. Platform staff add-ons wait for phase 2, together with the support process.
 
 ### Mark invoice paid (Lumio staff)
@@ -295,7 +295,7 @@ The points below are the session's choices, so the owner can overturn them.
 
 ### Extension and suspension
 
-Decided by the lead on the owner's behalf on 25 December 2026 (LUM-357). Not built yet. The operations, and who may call them, are in `platform.md`.
+Decided by the lead on the owner's behalf on 25 December 2026 (LUM-357). The suspension is built, the extension not yet. The operations, and who may call them, are in `platform.md`.
 
 Extension of a trial:
 
@@ -320,11 +320,11 @@ Suspension:
 
 Settled by the session on 22 December 2026 (LUM-71), so the owner can overturn it. Basis: Q4b (12 months) and `docs/research/data-protection.md` (delete data when it is no longer needed).
 
-- When: 12 months after `read_only` starts, so `deletionScheduledAt` is `changedAt` of `read_only` plus 12 months, counted in UTC. 29 February goes to 28 February in a year that has no 29th. The instant belongs to the deletion: the data of a tenant is due at it, not a moment before. A suspended tenant has no `deletionScheduledAt`. After a suspension it is the later of those 12 months and 30 days after the suspension ended, so the tenant has time to pay or to export (not built yet, LUM-357). The end of the latest suspension is stored with the subscription for this. A tenant that pays earlier leaves `read_only` and has no `deletionScheduledAt`. The date is derived from the stored dates and the time of each request, and is not stored itself.
+- When: 12 months after `read_only` starts, so `deletionScheduledAt` is `changedAt` of `read_only` plus 12 months, counted in UTC. 29 February goes to 28 February in a year that has no 29th. The instant belongs to the deletion: the data of a tenant is due at it, not a moment before. A suspended tenant has no `deletionScheduledAt`. After a suspension it is the later of those 12 months and 30 days after the suspension ended, so the tenant has time to pay or to export (LUM-357). The end of the latest suspension is stored with the subscription for this. A tenant that pays earlier leaves `read_only` and has no `deletionScheduledAt`. The date is derived from the stored dates and the time of each request, and is not stored itself.
 - What goes: every row of the tenant, its accounts and their sign-ins and reset tokens, its devices, and every photo file. What stays: its invoices and their lines, with no end date, and the `platform_audit` rows, which go 3 years after their time (`platform.md`, "Audit actions"). The invoices are Lumio's own sales records, with Lumio as the seller, and not the tenant's business data (assessment: a seller keeps its invoices for tax and accounting, and the period is not checked here, so no end date is set for them). A kept invoice carries the name the tenant had when it was issued (`buyerName`) and the id and name of an outlet that is gone. The invoices are readable only to the database owner, because no session, device or account of the tenant exists any more. The log is readable to Lumio staff as well.
 - An open invoice of a deleted tenant stays open and is never changed. `lumio-admin mark-invoice-paid` answers `not_found` for it, the same as for an unknown number, because the tenant it belongs to has no subscription any more.
 - The job `delete_lapsed_tenants` runs every 24 hours, only where photo storage is configured. It lists at most 5 due tenants, in an order that changes with each UTC day, and starts no tenant after 45 seconds. The order is not the due time: a tenant whose delete fails slowly, on the statement timeout or a lock, would otherwise be first every day and use up each run before any other tenant is started. For each tenant it deletes the photo files first, then every row in one transaction with a statement timeout of 10 minutes. A file that is gone already counts as deleted. A failure of the storage or the database leaves the tenant as it is, is logged, and the next run tries again, so a tenant that is stuck shows up as an error in the log every day until someone looks at it. Backups keep the data until they expire (LUM-72).
-- The listing and the function use the database clock, so no caller can move what counts as due. The job checks once more with the clock of the API before it deletes files, and the function decides in the end: it checks again under the lock of the subscription and does nothing when the tenant has paid, or was suspended (not built yet, LUM-357), since the listing. A payment or a suspension between the files and the rows costs the tenant its photo files and keeps the tenant. The window is the length of the file deletion.
+- The listing and the function use the database clock, so no caller can move what counts as due. The job checks once more with the clock of the API before it deletes files, and the function decides in the end: it checks again under the lock of the subscription and does nothing when the tenant has paid, or was suspended, since the listing. A payment or a suspension between the files and the rows costs the tenant its photo files and keeps the tenant. The window is the length of the file deletion.
 - The deletion writes one `platform_audit` row with action `tenant.deleted` and actor `system`, with the tenant id.
 - No real tenant is due before 8 January 2027: the database refuses a trial end or a period before 1 January 2026.
 

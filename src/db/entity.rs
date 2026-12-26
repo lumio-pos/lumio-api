@@ -165,6 +165,8 @@ pub mod subscription {
         pub billing_interval: Option<String>,
         pub created_at: TimeDateTimeWithTimeZone,
         pub updated_at: TimeDateTimeWithTimeZone,
+        pub suspended_at: Option<TimeDateTimeWithTimeZone>,
+        pub suspension_ended_at: Option<TimeDateTimeWithTimeZone>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

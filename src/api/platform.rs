@@ -10,6 +10,7 @@ mod session;
 mod setup;
 mod sign_in;
 mod staff;
+mod suspension;
 mod tenants;
 
 use axum::{
@@ -33,6 +34,8 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(audit_actors::list_platform_audit_actors))
         .routes(routes!(tenants::list_platform_tenants))
         .routes(routes!(tenants::get_platform_tenant))
+        .routes(routes!(suspension::suspend_platform_tenant))
+        .routes(routes!(suspension::unsuspend_platform_tenant))
         .routes(routes!(
             roles::list_platform_roles,
             roles::create_platform_role
@@ -89,6 +92,23 @@ response_examples!(
     ]
 );
 
+response_examples!(
+    OwnerWriteRefused,
+    "A request from another site or without a matching CSRF token (`E-110007`), or a staff member who is not an Owner (`E-110011`).",
+    [
+        (
+            "crossSite",
+            "The request comes from another site.",
+            ApiError::CrossSiteRequest
+        ),
+        (
+            "notOwner",
+            "The staff member is not an Owner.",
+            ApiError::PermissionDenied
+        ),
+    ]
+);
+
 // The tag and the security scheme are in `base_document`, next to those of the other routes.
 fn schemas() -> OpenApi {
     OpenApiBuilder::new()
@@ -109,6 +129,7 @@ fn schemas() -> OpenApi {
                 .schema_from::<tenants::PlatformTenantDetail>()
                 .schema_from::<tenants::PlatformTenantOutlet>()
                 .schema_from::<tenants::PlatformTenantOwner>()
+                .schema_from::<tenants::PlatformTenantSuspension>()
                 .build(),
         ))
         .build()

@@ -27,7 +27,7 @@ use super::{
     create, decimal,
     envelope::{array_result, nullable_result, object_result, success_body},
     error::{ApiError, internal, invalid_field, response_examples},
-    fields::field_name,
+    fields::{field_name, not_an_instant},
     outlets::find_shared_in_scope,
     principal,
     quantity::{field as quantity_field, text as quantity_text},
@@ -226,18 +226,9 @@ fn check_occurred_at(person: &Person, occurred_at: Option<&str>) -> Result<(), R
         ));
     }
     if !is_utc_instant(at) {
-        return Err(not_an_instant());
+        return Err(not_an_instant("occurredAt"));
     }
     Ok(())
-}
-
-// Also the answer to a date that does not exist, which only the database sees.
-fn not_an_instant() -> Response {
-    invalid_field(
-        "occurredAt",
-        "`occurredAt` must be an RFC 3339 instant in UTC, such as `2026-12-21T09:30:00.000Z`."
-            .to_owned(),
-    )
 }
 
 /// The hash of the create of a stock record. The time is part of it only when it was sent, so a
