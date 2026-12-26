@@ -143,7 +143,16 @@ dev/api.sh
 dev/api.sh --reset
 ```
 
-It runs the API of this checkout on `http://127.0.0.1:8080` with its own PostgreSQL on port 15432, both on localhost only, and shows its log until Ctrl-C, which stops both and keeps the data. The first run makes a shop with products, staff, a discount and an offer. Every run prints the sign-in of the owner, the PINs of the manager and the cashier, and a new enrolment code for a till. `--reset` deletes the data first.
+It runs the API of this checkout on `http://127.0.0.1:8080` with its own PostgreSQL on port 15432, both on localhost only, and shows its log until Ctrl-C, which stops both and keeps the data. Every run prints a new enrolment code for a till and the PINs of the manager and the cashier. `--reset` deletes the data first, and a shop of an older version of the script needs it once.
+
+Sign in to the back office as `owner@example.com` with the password `password123`. The first run makes this shop, with sales of the 28 days up to that moment:
+
+- Two outlets, of which `Outlet Pusat` has `PUSAT` as the front part of its receipt numbers. A till in each, with an open shift, and a revoked till. Two managers, one with a pending invitation, and two cashiers.
+- About 560 sales in every kind of payment, with discounts, an offer, modifiers, services and PBJT. Refunds, shifts with cash records and small cash differences, and expenses.
+- Products, recipes, goods in, waste, a stock count and items that are low in stock.
+- A trial that ends in 10 days, with an open invoice. Every run moves both dates.
+
+`dev/shop.sh` makes the shop through the API, and `dev/till.jq` writes what its tills pushed.
 
 `LUMIO_DEV_PORT`, `LUMIO_DEV_DB_PORT` and `LUMIO_DEV_WEB_ORIGIN` change the two ports and the web origin, `http://localhost:5173` by default. No other `LUMIO_` variable of the shell reaches the API, and no photo storage, mail or push is set up.
 

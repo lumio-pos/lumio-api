@@ -74,7 +74,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/caddy.tar.gz" -C "$RUNNER_TEMP/caddy" caddy
           echo "$RUNNER_TEMP/caddy" >> "$GITHUB_PATH"
       - name: ShellCheck
-        run: shellcheck deploy/bin/* deploy/package deploy/remote-install deploy/drill/*.sh dev/api.sh
+        run: shellcheck -x -a deploy/bin/* deploy/package deploy/remote-install deploy/drill/*.sh dev/api.sh
       # The units name executables that only the VM has, so stubs stand in. Without
       # --recursive-errors the command exits 0 even with warnings.
       - name: Verify the systemd units
