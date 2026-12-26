@@ -143,7 +143,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
 /// - `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows: 50 in all, 10 of one tenant and 5 of one sign-in of the app. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
 /// - `E-600005`: status 404. The expense is not found. One of another tenant, or outside the outlets the caller works in, is not found either.
-/// - `E-700001`: status 401. The email, the password or the code of a member of the Lumio staff is wrong, or the account is locked.
+/// - `E-700001`: status 401. The email, the password, the code of the email or the code of the authenticator app of a member of the Lumio staff is wrong, or the account is locked.
 /// - `E-700002`: status 400, field `token`. The set-up link is malformed, unknown, used, replaced or past its 24 hours.
 /// - `E-700003`: status 400, field `code`. The code does not belong to the latest secret of the set-up link, or its 30 seconds are over.
 /// - `E-700004`: status 404. The member of the Lumio staff is not found.
@@ -161,6 +161,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-700016`: status 400, field `paidOn`. The date is before the WIB date the invoice was issued.
 /// - `E-700017`: status 409. The date gives a period that has already ended. Nothing is paid.
 /// - `E-700018`: status 409, field `shownPermissions`. The permissions of the role are not the ones that were sent as shown. Nothing is changed.
+/// - `E-700026`: status 401. No sign-in to the console is under way in this browser: it was never started, was finished or replaced, or is past its 10 minutes.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -406,6 +407,8 @@ pub enum ApiError {
     PaidPeriodOver,
     #[serde(rename = "E-700018")]
     PlatformRolePermissionsChanged,
+    #[serde(rename = "E-700026")]
+    PlatformSignInNotUnderWay,
 }
 
 /// One reason the request failed.
@@ -846,6 +849,10 @@ impl ApiError {
             Self::PlatformRolePermissionsChanged => (
                 StatusCode::CONFLICT,
                 "The permissions of the role have changed since they were shown. Read the role again.",
+            ),
+            Self::PlatformSignInNotUnderWay => (
+                StatusCode::UNAUTHORIZED,
+                "No sign-in is under way in this browser, or its 10 minutes are over. Start again.",
             ),
         };
         (status, self.body(Cow::Borrowed(message)))

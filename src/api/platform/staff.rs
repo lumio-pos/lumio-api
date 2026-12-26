@@ -53,7 +53,7 @@ const SETUP_LINKS_PER_HOUR: i64 = 30;
 // The columns of `StaffRow`. No entity holds the secrets of these tables, so none of them is read
 // by accident.
 const STAFF: &str = "select s.id, s.name::text as name, s.email, s.role_id,
-        r.name::text as role_name, r.is_owner, s.password_hash is not null as has_access,
+        r.name::text as role_name, r.is_owner, s.totp_seed is not null as has_access,
         l.expires_at as setup_link_expires_at, s.create_hash, s.created_at
     from platform_staff s
     join platform_role r on r.id = s.role_id
@@ -351,7 +351,7 @@ async fn ensure_owner_left(tx: &impl ConnectionTrait, staff_id: Uuid) -> Result<
     tx.query_one_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "select 1 from platform_staff s join platform_role r on r.id = s.role_id
-         where r.is_owner and s.password_hash is not null and s.id <> $1
+         where r.is_owner and s.totp_seed is not null and s.id <> $1
          limit 1",
         [staff_id.into()],
     ))
@@ -650,7 +650,7 @@ pub(super) async fn update_platform_staff(
     operation_id = "deletePlatformStaff",
     tag = crate::api::PLATFORM_TAG,
     summary = "Remove a person from the Lumio staff",
-    description = "Deletes the account with its password, second factor, recovery codes, set-up link and sessions, so the next request of the person answers 401 `E-110006`. It needs the Owner role. The last Owner who has finished the set-up answers 409 `E-700005`, and any other Owner can remove themself. The log keeps the name and the id. The same email can be invited again and is then a new account. The write is recorded in the log as `staff.delete`.",
+    description = "Deletes the account with its password, second factor, recovery codes, email codes, set-up link and sessions, so the next request of the person answers 401 `E-110006`. It needs the Owner role. The last Owner who has finished the set-up answers 409 `E-700005`, and any other Owner can remove themself. The log keeps the name and the id. The same email can be invited again and is then a new account. The write is recorded in the log as `staff.delete`.",
     params(("staffId" = String, Path, format = "uuid", description = "The staff member.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")),
     security(("platformSession" = [], "csrf" = [])),
     responses(
@@ -675,7 +675,7 @@ pub(super) async fn delete_platform_staff(
     let tx = principal.begin_owner_write(&console.database).await?;
     let staff = find_locked(&tx, staff_id).await?;
     ensure_owner_left(&tx, staff_id).await?;
-    // The sessions, the recovery codes and the set-up link go with the row (`on delete cascade`).
+    // The other tables of the person go with the row (`on delete cascade`).
     execute(
         &tx,
         "delete from platform_staff where id = $1",
@@ -700,7 +700,7 @@ pub(super) async fn delete_platform_staff(
     operation_id = "createPlatformSetupLink",
     tag = crate::api::PLATFORM_TAG,
     summary = "Send a member of the Lumio staff a new set-up link",
-    description = "Emails the person a new set-up link, which works once and for 24 hours. It is for an invitation that ended, a lost password and a lost phone. It needs the Owner role. The access of the person ends at once, and not when the link is used: the sessions, the password, the second factor, the recovery codes, a lock and the link before this one. The link is in no response. The email goes out after the answer, and one that does not arrive changes nothing here: call this again. At most 30 set-up links an hour go out for the whole service, those of `createPlatformStaff` included. Over that it answers 429 `E-100007` and changes nothing, so the person keeps the access they have. `deletePlatformStaff` ends an access at once and has no such limit. The last Owner who has finished the set-up answers 409 `E-700005`, because nobody would be left to send another link. The write is recorded in the log as `staff.send_setup_link`.",
+    description = "Emails the person a new set-up link, which works once and for 24 hours. It is for an invitation that ended, a lost password and a lost phone. It needs the Owner role. The access of the person ends at once, and not when the link is used: the sessions, the password, the second factor, the recovery codes, the email codes, a sign-in that waits for its second step, a lock and the link before this one. The link is in no response. The email goes out after the answer, and one that does not arrive changes nothing here: call this again. At most 30 set-up links an hour go out for the whole service, those of `createPlatformStaff` included. Over that it answers 429 `E-100007` and changes nothing, so the person keeps the access they have. `deletePlatformStaff` ends an access at once and has no such limit. The last Owner who has finished the set-up answers 409 `E-700005`, because nobody would be left to send another link. The write is recorded in the log as `staff.send_setup_link`.",
     params(("staffId" = String, Path, format = "uuid", description = "The staff member.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")),
     security(("platformSession" = [], "csrf" = [])),
     responses(

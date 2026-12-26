@@ -11,8 +11,14 @@ use sea_orm::{
 use serde_json::json;
 use thiserror::Error;
 
-use super::audit::{self, Actor};
-use crate::{config::WebOrigin, identity::SetupToken};
+use super::{
+    audit::{self, Actor},
+    session,
+};
+use crate::{
+    config::WebOrigin,
+    identity::{IdentityError, SessionToken, SetupToken},
+};
 
 pub(crate) const SETUP_LINK_HOURS: u32 = 24;
 const TOTP_SEED_BYTES: usize = 32;
@@ -30,9 +36,10 @@ pub enum SetupLinkError {
     Database(#[from] DbErr),
 }
 
-/// Ends every access of the person and gives them one new link. The caller holds the lock on the
-/// Owner role, so two changes at a time cannot leave the console without an Owner, and then the lock on
-/// the staff row, so a sign-in that is under way cannot leave a session behind.
+/// Ends every access of the person and gives them one new link. A trigger on the link ends the email
+/// codes and the pending sign-ins. The caller holds the lock on the Owner role, so two changes at a
+/// time cannot leave the console without an Owner, and then the lock on the staff row, so a sign-in
+/// that is under way cannot leave a session behind.
 pub(crate) async fn replace(
     tx: &impl ConnectionTrait,
     staff_id: Uuid,
@@ -136,23 +143,24 @@ pub(crate) async fn find_live(
 
 /// The access that a set-up gives, next to the seed of its link.
 pub(crate) struct NewAccess {
-    pub password_hash: String,
+    /// None for a person who signs in without one.
+    pub password_hash: Option<String>,
     /// The step of the code that finished the set-up. That code counts as used.
     pub totp_step: i64,
     pub recovery_hashes: Vec<Vec<u8>>,
 }
 
-/// Uses the link up, stores the access and records it. The seed is the one that the code was checked
-/// against and not the one a later opening wrote. False when the link was used, replaced or ended
-/// since `link` was read. The lock on the staff row comes first, as in `replace`, so of a set-up and
-/// a new link at the same moment one waits for the other.
+/// Uses the link up, stores the access, records it and starts a session. The seed is the one that
+/// the code was checked against and not the one a later opening wrote. None when the link was used,
+/// replaced or ended since `link` was read. The lock on the staff row comes first, as in `replace`,
+/// so of a set-up and a new link at the same moment one waits for the other.
 pub(crate) async fn finish(
     tx: &impl ConnectionTrait,
     token: &SetupToken,
     link: LiveLink,
     access: NewAccess,
     client_address: IpAddr,
-) -> Result<bool, DbErr> {
+) -> Result<Option<SessionToken>, IdentityError> {
     let Some(person) = tx
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -161,7 +169,7 @@ pub(crate) async fn finish(
         ))
         .await?
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let used_up = tx
         .execute_raw(Statement::from_sql_and_values(
@@ -172,7 +180,7 @@ pub(crate) async fn finish(
         ))
         .await?;
     if used_up.rows_affected() == 0 {
-        return Ok(false);
+        return Ok(None);
     }
 
     tx.execute_raw(Statement::from_sql_and_values(
@@ -201,10 +209,11 @@ pub(crate) async fn finish(
             staff_id: Some(link.staff_id),
         },
         "staff.set_up",
-        Some(json!({"clientAddress": client_address})),
+        Some(json!({"clientAddress": client_address, "factor": "totp"})),
     )
     .await?;
-    Ok(true)
+    let (session, _) = session::create(tx, link.staff_id).await?;
+    Ok(Some(session))
 }
 
 /// `<origin>/setup#token=<token>`, built here and nowhere else. The token is in the fragment, which

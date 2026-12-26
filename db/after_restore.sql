@@ -21,5 +21,12 @@ begin
         set password_hash = null, totp_seed = null, totp_last_step = null, failed_sign_ins = 0,
             locked_until = null;
     end if;
+    -- These two came in a later migration.
+    if to_regclass('public.platform_email_code') is not null then
+        delete from platform_email_code;
+    end if;
+    if to_regclass('public.platform_pending_sign_in') is not null then
+        delete from platform_pending_sign_in;
+    end if;
 end
 $$;

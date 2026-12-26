@@ -18,6 +18,13 @@ const STAFF: &str = "Rina Operator";
 const OPERATOR_URL: &str = "LUMIO_OPERATOR_DATABASE_URL";
 const ORIGIN: &str = "LUMIO_CONSOLE_ORIGIN";
 
+// Everybody has a code in the mailbox and a sign-in that waits for its second step.
+const SIGN_IN_UNDER_WAY: &str = "insert into platform_email_code (staff_id, code_hash, expires_at)
+         select id, sha256('email code'), now() + interval '10 minutes' from platform_staff;
+     insert into platform_pending_sign_in (token_hash, staff_id, first_step, expires_at)
+         select sha256(uuid_send(id)), id, 'email', now() + interval '10 minutes'
+         from platform_staff";
+
 // The command as it runs on the server, where `operator.env` holds both settings.
 fn owner_link(test_db: &TestDb, email: &str, name: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lumio-admin"));
@@ -52,6 +59,8 @@ pub async fn access(superuser: &mut PgConnection, email: &str) -> Vec<String> {
              select 'session' as kind from platform_session where staff_id = s.id
              union all select 'link' from platform_setup_link where staff_id = s.id
              union all select 'recovery code' from platform_recovery_code where staff_id = s.id
+             union all select 'email code' from platform_email_code where staff_id = s.id
+             union all select 'pending sign-in' from platform_pending_sign_in where staff_id = s.id
              union all select 'password' where s.password_hash is not null
              union all select 'second factor' where num_nonnulls(s.totp_seed, s.totp_last_step) > 0
              union all select 'lock' where s.failed_sign_ins > 0 or s.locked_until is not null
@@ -124,6 +133,7 @@ async fn a_new_link_ends_every_access_of_that_person_and_of_nobody_else() {
              select id, sha256('code') from platform_staff",
     )
     .await;
+    run(&mut superuser, SIGN_IN_UNDER_WAY).await;
     let id = "select id::text from platform_staff where email = 'budi@lumio.test'";
     let id_before: String = scalar(&mut superuser, id).await;
 
@@ -148,8 +158,10 @@ async fn a_new_link_ends_every_access_of_that_person_and_of_nobody_else() {
     assert_eq!(
         access(&mut superuser, "siti@lumio.test").await,
         [
+            "email code",
             "lock",
             "password",
+            "pending sign-in",
             "recovery code",
             "second factor",
             "session"
@@ -268,6 +280,106 @@ async fn the_hourly_purge_deletes_a_log_entry_after_3_years_and_not_before() {
     assert_eq!(left, ["an hour left"]);
 }
 
+#[tokio::test]
+async fn the_hourly_purge_deletes_a_code_after_a_day_and_a_pending_sign_in_at_its_end() {
+    let test_db = TestDb::start().await;
+    let mut superuser = test_db.connect("postgres").await;
+    run(
+        &mut superuser,
+        "insert into platform_staff (email, name, role_id)
+             select 'budi@lumio.test', 'Budi', id from platform_role;
+         insert into platform_email_code (staff_id, code_hash, created_at, expires_at)
+             select id, sha256('code'), at, at + interval '10 minutes'
+             from platform_staff, unnest(array[now() - interval '24 hours',
+                                               now() - interval '23 hours']) at;
+         insert into platform_pending_sign_in (token_hash, staff_id, first_step, expires_at)
+             select sha256(convert_to(at::text, 'UTF8')), id, 'email', at
+             from platform_staff, unnest(array[now(), now() + interval '1 minute']) at",
+    )
+    .await;
+
+    Runner::purge(test_db.database()).run_once().await;
+
+    let left = "select (select count(*) from platform_email_code
+                        where created_at > now() - interval '24 hours') * 10
+                    + (select count(*) from platform_pending_sign_in where expires_at > now())";
+    assert_eq!(scalar::<i64>(&mut superuser, left).await, 11);
+    let all = "select (select count(*) from platform_email_code) * 10
+                   + (select count(*) from platform_pending_sign_in)";
+    assert_eq!(scalar::<i64>(&mut superuser, all).await, 11);
+}
+
+// After a rollback the release before makes the links, and it does not know the two tables.
+#[tokio::test]
+async fn the_database_ends_codes_and_pending_sign_ins_when_a_link_is_made_or_replaced() {
+    let test_db = TestDb::start().await;
+    let mut superuser = test_db.connect("postgres").await;
+    run(
+        &mut superuser,
+        "insert into platform_staff (email, name, role_id)
+             select email, 'Support', r.id from platform_role r,
+                 unnest(array['budi@lumio.test', 'siti@lumio.test']) email",
+    )
+    .await;
+    let mut operator = test_db.connect("lumio_operator").await;
+    let link = "insert into platform_setup_link (staff_id, token_hash, totp_seed, expires_at)
+        select id, sha256(uuid_send(gen_random_uuid())), sha256('seed'), now() + interval '1 day'
+        from platform_staff where email = 'budi@lumio.test'
+        on conflict (staff_id) do update
+            set token_hash = excluded.token_hash, totp_seed = excluded.totp_seed,
+                expires_at = excluded.expires_at";
+
+    for _ in ["made", "replaced"] {
+        run(&mut superuser, "delete from platform_email_code").await;
+        run(&mut superuser, "delete from platform_pending_sign_in").await;
+        run(&mut superuser, SIGN_IN_UNDER_WAY).await;
+        run(&mut operator, link).await;
+        assert_eq!(access(&mut superuser, EMAIL).await, ["link"]);
+        assert_eq!(
+            access(&mut superuser, "siti@lumio.test").await,
+            ["email code", "pending sign-in"]
+        );
+    }
+
+    // An opening of the link writes the seed only.
+    run(&mut superuser, "delete from platform_email_code").await;
+    run(&mut superuser, "delete from platform_pending_sign_in").await;
+    run(&mut superuser, SIGN_IN_UNDER_WAY).await;
+    let opening = "update platform_setup_link set totp_seed = sha256('another opening')";
+    run(&mut operator, opening).await;
+    assert_eq!(
+        access(&mut superuser, EMAIL).await,
+        ["email code", "link", "pending sign-in"]
+    );
+}
+
+// The release before reads the password and the app together, so a rollback needs this.
+#[tokio::test]
+async fn nobody_has_a_password_without_the_authenticator_app() {
+    let test_db = TestDb::start().await;
+    let mut superuser = test_db.connect("postgres").await;
+    let add = |password: &str, seed: &str, step: &str| {
+        format!(
+            "insert into platform_staff
+                 (email, name, role_id, password_hash, totp_seed, totp_last_step)
+             select 'budi@lumio.test', 'Budi', id, {password}, {seed}, {step} from platform_role"
+        )
+    };
+    for (password, seed, step) in [
+        ("'hash'", "null", "null"),
+        ("null", "sha256('seed')", "null"),
+        ("null", "null", "1"),
+    ] {
+        let error = sqlx::raw_sql(sqlx::AssertSqlSafe(add(password, seed, step)))
+            .execute(&mut superuser)
+            .await
+            .unwrap_err();
+        let error = error.into_database_error().unwrap();
+        assert_eq!(error.constraint(), Some("platform_staff_set_up_check"));
+    }
+    run(&mut superuser, &add("null", "sha256('seed')", "1")).await;
+}
+
 // A restore brings back people who were removed since, so nobody keeps access.
 #[tokio::test]
 async fn after_a_restore_nobody_has_access_until_the_command_makes_a_link() {
@@ -287,10 +399,13 @@ async fn after_a_restore_nobody_has_access_until_the_command_makes_a_link() {
              select id, sha256('code') from platform_staff",
     )
     .await;
+    run(&mut superuser, SIGN_IN_UNDER_WAY).await;
     let everything = [
+        "email code",
         "link",
         "lock",
         "password",
+        "pending sign-in",
         "recovery code",
         "second factor",
         "session",
@@ -304,15 +419,17 @@ async fn after_a_restore_nobody_has_access_until_the_command_makes_a_link() {
     assert_eq!(access(&mut superuser, EMAIL).await, ["link"]);
 }
 
-// A restore can go back to a point before the migration that makes these tables.
+// A restore can go back to a point before a migration that makes some of these tables.
 #[tokio::test]
 async fn the_file_for_after_a_restore_works_on_a_database_without_these_tables() {
-    let test_db = TestDb::migrated_to(20261223000100).await;
-    let mut superuser = test_db.connect("postgres").await;
-    run(&mut superuser, "insert into tenant (name) values ('A')").await;
+    for version in [20261223000100, 20261226000001] {
+        let test_db = TestDb::migrated_to(version).await;
+        let mut superuser = test_db.connect("postgres").await;
+        run(&mut superuser, "insert into tenant (name) values ('A')").await;
 
-    run(&mut superuser, include_str!("../../db/after_restore.sql")).await;
+        run(&mut superuser, include_str!("../../db/after_restore.sql")).await;
 
-    let counter: i64 = scalar(&mut superuser, "select v from tenant_change_seq").await;
-    assert_eq!(counter, 1_000_000);
+        let counter: i64 = scalar(&mut superuser, "select v from tenant_change_seq").await;
+        assert_eq!(counter, 1_000_000);
+    }
 }

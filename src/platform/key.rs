@@ -4,13 +4,14 @@ use pbkdf2::hmac::{Hmac, KeyInit, Mac};
 use sea_orm::prelude::Uuid;
 use sha2::Sha256;
 
-use super::{recovery::RecoveryCode, totp::TotpSecret};
+use super::{email_code::EmailCode, recovery::RecoveryCode, totp::TotpSecret};
+use crate::identity::Email;
 
 const KEY_CHARS: usize = 64;
 
 /// The key that only the settings of the server hold (`LUMIO_CONSOLE_KEY`), ready to use. The
-/// second factors and the hashes of the recovery codes are worked out with it, so a copy of the
-/// database gives neither. `Debug` hides it, so no log line can print it.
+/// second factors and the hashes of the recovery codes and the email codes are worked out with it, so
+/// a copy of the database gives none of them. `Debug` hides it, so no log line can print it.
 #[derive(Clone)]
 pub struct ConsoleKey(Hmac<Sha256>);
 
@@ -31,24 +32,31 @@ impl ConsoleKey {
 
     /// The secret of the second factor of a person, from the seed in their row.
     pub(crate) fn totp_secret(&self, staff_id: Uuid, seed: &[u8]) -> TotpSecret {
-        let mac = self.mac("totp", staff_id, seed);
+        let mac = self.mac("totp", staff_id.as_bytes(), seed);
         TotpSecret(std::array::from_fn(|at| mac[at]))
     }
 
     /// What the database stores of a recovery code and finds it by. A plain hash of its 50 bits
     /// could be searched after a leak.
     pub(crate) fn recovery_hash(&self, staff_id: Uuid, code: &RecoveryCode) -> Vec<u8> {
-        self.mac("recovery", staff_id, code.as_str().as_bytes())
+        self.mac("recovery", staff_id.as_bytes(), code.as_str().as_bytes())
+            .to_vec()
+    }
+
+    /// What the database stores of the code of an email and finds it by. It takes the address and
+    /// not the id, so an address that nobody has costs the same work.
+    pub(crate) fn email_code_hash(&self, email: &Email, code: &EmailCode) -> Vec<u8> {
+        self.mac("email", email.as_str().as_bytes(), code.as_str().as_bytes())
             .to_vec()
     }
 
     // The purpose and the person are part of the input, so a value made for one use or one person
     // is worth nothing for another.
-    fn mac(&self, purpose: &str, staff_id: Uuid, input: &[u8]) -> [u8; 32] {
+    fn mac(&self, purpose: &str, person: &[u8], input: &[u8]) -> [u8; 32] {
         self.0
             .clone()
             .chain_update(purpose)
-            .chain_update(staff_id.as_bytes())
+            .chain_update(person)
             .chain_update(input)
             .finalize()
             .into_bytes()
@@ -70,10 +78,14 @@ mod tests {
     const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
     const STAFF: Uuid = Uuid::from_u128(0x0196a3f0_7b3c_7d2e_9c1a_5e4f6a7b8ca0);
 
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     // The expected values come from the `hmac` module of Python and not from this code. A changed
     // derivation takes the second factor and the recovery codes from everybody at once.
     #[test]
-    fn the_second_factor_and_the_recovery_hash_never_change() {
+    fn the_second_factor_and_the_hashes_of_the_codes_never_change() {
         let key = ConsoleKey::parse(KEY).unwrap();
 
         let seed: [u8; 32] = std::array::from_fn(|at| 0x20 + at as u8);
@@ -93,10 +105,16 @@ mod tests {
         let code = RecoveryCode::parse("k3m9x-2qrtb").unwrap();
         let hash = key.recovery_hash(STAFF, &code);
         assert_eq!(
-            hash.iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>(),
+            hex(&hash),
             "878c63bd6fa031a82c6abec9b205ec1b2ae686348f45df1f6343709932c2f1e9"
+        );
+
+        let email = Email::parse("Rina@Example.com").unwrap();
+        let code = EmailCode::parse("7k2-m9qx-b4t").unwrap();
+        assert_eq!(code.shown(), "7K2-M9QX-B4T");
+        assert_eq!(
+            hex(&key.email_code_hash(&email, &code)),
+            "4572c0f89d14521d819393e2a07bec9bdc7a43183477f6d89f1e5f4b177671c0"
         );
     }
 

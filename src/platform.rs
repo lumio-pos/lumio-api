@@ -2,8 +2,10 @@
 // `lumio_operator`, outside every tenant.
 
 pub(crate) mod audit;
+pub(crate) mod email_code;
 pub(crate) mod key;
 mod owner_link;
+mod pending_sign_in;
 pub(crate) mod permission;
 pub(crate) mod recovery;
 pub(crate) mod session;

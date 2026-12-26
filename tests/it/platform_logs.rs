@@ -4,8 +4,11 @@ use crate::common::{
     PASSWORD, SignedIn, WRONG_PASSWORD, capture_logs,
     fixture::ok,
     holds_token,
-    platform::{Authenticator, COMPLETE_SETUP, PLATFORM_SIGN_IN, Platform, START_SETUP},
-    run, scalar, until_waiting,
+    platform::{
+        Authenticator, COMPLETE_SETUP, COMPLETE_SIGN_IN, CONFIRM_EMAIL_SIGN_IN, PLATFORM_SIGN_IN,
+        Platform, START_EMAIL_SIGN_IN, START_SETUP, cookies_set, post_with_cookie,
+    },
+    run, scalar, send, until_waiting,
 };
 
 const NOBODY: &str = "nobody@lumio.test";
@@ -178,5 +181,115 @@ async fn every_refusal_runs_the_same_statements() {
         ] {
             assert_eq!(refuse(email, password, code).await, of_nobody, "{email}");
         }
+    }
+}
+
+// The journal gets one line, at the 30th code of a day, and it raises an alert.
+#[tokio::test]
+async fn the_30th_email_code_writes_a_line_and_no_line_holds_a_code_a_token_or_an_address() {
+    let (logs, _default) = capture_logs();
+
+    let mut p = Platform::start().await;
+    let role = p.owner_role().await;
+    let person = p.person(role).await;
+    let mut inbox = p.inbox().await;
+    run(
+        &mut p.superuser,
+        "insert into platform_email_code (staff_id, code_hash, created_at, expires_at)
+         select id, sha256('code'), now() - interval '1 hour', now() - interval '50 minutes'
+         from platform_staff, generate_series(1, 28)",
+    )
+    .await;
+
+    let mut secrets = vec![person.email.clone(), NOBODY.to_owned()];
+    for errors in [0, 1] {
+        for email in [NOBODY, &person.email] {
+            p.post(START_EMAIL_SIGN_IN, json!({"email": email})).await;
+        }
+        let mail = inbox.mail().await;
+        let (_, rest) = mail.text.split_once("console is ").unwrap();
+        let code = &rest[..12];
+        for (email, code) in [(NOBODY, code), (&person.email, "7K2-M9QX-B4T")] {
+            let body = json!({"email": email, "code": code});
+            assert_eq!(p.post(CONFIRM_EMAIL_SIGN_IN, body).await.status, 401);
+        }
+        let body = json!({"email": person.email, "code": code});
+        let confirmed = p.post(CONFIRM_EMAIL_SIGN_IN, body).await;
+        let (cookie, _) = cookies_set(&confirmed)[0].split_once(';').unwrap();
+        for typed in [&person.phone.wrong_code(), &person.recovery_codes[errors]] {
+            let body = json!({"code": typed});
+            send(&p.app, post_with_cookie(COMPLETE_SIGN_IN, cookie, &body)).await;
+        }
+        secrets.extend([code.to_owned(), code.replace('-', "")]);
+        secrets.push(cookie.split_once('=').unwrap().1.to_owned());
+        secrets.push(person.recovery_codes[errors].clone());
+        assert_eq!(
+            logs.text().matches(r#""level":"ERROR""#).count(),
+            errors,
+            "{}",
+            logs.text()
+        );
+    }
+
+    let journal = logs.text();
+    let line: Value = journal
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["level"] == "ERROR")
+        .unwrap();
+    assert_eq!(
+        line["fields"],
+        json!({
+            "message": "a staff account of the console got 30 sign-in codes by email in 24 hours and gets no more for now",
+            "staff_id": person.id.to_string(),
+        })
+    );
+    let entries: String = scalar(
+        &mut p.superuser,
+        "select string_agg(platform_audit::text, ' ') from platform_audit",
+    )
+    .await;
+    for secret in &secrets {
+        assert!(!journal.contains(secret), "{secret} is in {journal}");
+        assert!(!entries.contains(secret), "{secret} is in {entries}");
+    }
+}
+
+// As `every_refusal_runs_the_same_statements`, for the two calls that anybody can send with an
+// address.
+#[tokio::test]
+async fn an_email_code_runs_the_same_statements_for_everybody() {
+    let (logs, _default) = capture_logs();
+
+    let mut p = Platform::start().await;
+    let role = p.owner_role().await;
+    let unfinished = p.invite(role).await.email;
+    let person = p.person(role).await.email;
+
+    let post = async |path: &str, body: Value| {
+        let before = logs.text().len();
+        p.post(path, body).await;
+        statements(&logs.text()[before..])
+    };
+    let of_nobody = post(START_EMAIL_SIGN_IN, json!({"email": NOBODY})).await;
+    assert_eq!(of_nobody.len(), 4, "{of_nobody:?}");
+    // The person gets a code first, and then none because that one still works.
+    for email in [&unfinished, &person, &person] {
+        let sent = post(START_EMAIL_SIGN_IN, json!({"email": email})).await;
+        assert_eq!(sent, of_nobody, "{email}");
+    }
+
+    let confirm = |email: &str, code: &str| {
+        post(CONFIRM_EMAIL_SIGN_IN, json!({"email": email, "code": code}))
+    };
+    let of_nobody = confirm(NOBODY, "7K2-M9QX-B4T").await;
+    assert!(of_nobody.len() >= 2, "{of_nobody:?}");
+    for (email, code) in [
+        (NOBODY, "no code"),
+        (&unfinished, "7K2-M9QX-B4T"),
+        (&person, "7K2-M9QX-B4T"),
+        (&person, "no code"),
+    ] {
+        assert_eq!(confirm(email, code).await, of_nobody, "{email}");
     }
 }

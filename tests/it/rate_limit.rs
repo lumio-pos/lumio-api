@@ -9,7 +9,10 @@ use crate::common::{
     self, ACCEPT_INVITATION, APP_SIGN_IN, BROWSER_ERRORS, CHANGE, CONFIRM, EMAIL, ENROL_DEVICE,
     Inbox, REFRESH, REFRESH_DEVICE, REQUEST_RESET, RESET, Reply, SIGN_IN, START, TestDb, app,
     app_with_inbox, assert_error, assert_ok, from_peer, http_client,
-    platform::{COMPLETE_SETUP, CONSOLE_HOST, PLATFORM_SIGN_IN, START_SETUP},
+    platform::{
+        COMPLETE_SETUP, COMPLETE_SIGN_IN, CONFIRM_EMAIL_SIGN_IN, CONSOLE_HOST, PLATFORM_SIGN_IN,
+        START_EMAIL_SIGN_IN, START_SETUP,
+    },
     post_json, send, unreachable_database,
 };
 
@@ -67,9 +70,12 @@ async fn the_request_after_the_limit_gets_429_on_each_route() {
         (ENROL_DEVICE, 20),
         (REFRESH_DEVICE, 300),
         (BROWSER_ERRORS, 30),
-        (PLATFORM_SIGN_IN, 20),
-        (START_SETUP, 20),
-        (COMPLETE_SETUP, 20),
+        (PLATFORM_SIGN_IN, 60),
+        (START_EMAIL_SIGN_IN, 60),
+        (CONFIRM_EMAIL_SIGN_IN, 60),
+        (COMPLETE_SIGN_IN, 60),
+        (START_SETUP, 60),
+        (COMPLETE_SETUP, 60),
     ];
     for (path, limit) in routes {
         let app = app(unreachable_database());
@@ -123,10 +129,18 @@ async fn routes_of_one_group_share_a_budget() {
     assert_rate_limited(&hit(&app, ACCEPT_INVITATION, SHOP).await);
 
     let app = common::app(unreachable_database());
-    hit_times(&app, START_SETUP, SHOP, 7).await;
-    hit_times(&app, COMPLETE_SETUP, SHOP, 7).await;
-    hit_times(&app, PLATFORM_SIGN_IN, SHOP, 6).await;
-    for path in [START_SETUP, COMPLETE_SETUP, PLATFORM_SIGN_IN] {
+    let of_console = [
+        START_SETUP,
+        COMPLETE_SETUP,
+        PLATFORM_SIGN_IN,
+        START_EMAIL_SIGN_IN,
+        CONFIRM_EMAIL_SIGN_IN,
+        COMPLETE_SIGN_IN,
+    ];
+    for path in of_console {
+        hit_times(&app, path, SHOP, 10).await;
+    }
+    for path in of_console {
         assert_rate_limited(&hit(&app, path, SHOP).await);
     }
 }

@@ -100,11 +100,13 @@ const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
 // Sign-up runs before a tenant exists, and Lumio staff and their log belong to no tenant, so these
 // sit outside row-level security. The app role has no grant on them and reaches them only through
 // the identity_* functions. lumio_operator reaches the platform_* ones.
-const IDENTITY_TABLES: [&str; 11] = [
+const IDENTITY_TABLES: [&str; 13] = [
     "account",
     "credential",
     "pending_registration",
     "platform_audit",
+    "platform_email_code",
+    "platform_pending_sign_in",
     "platform_recovery_code",
     "platform_role",
     "platform_session",
@@ -122,7 +124,7 @@ const OPERATOR_FUNCTIONS: [&str; 6] = [
     "operator_tenant_owners",
     "operator_tenants",
 ];
-const IDENTITY_FUNCTIONS: [&str; 40] = [
+const IDENTITY_FUNCTIONS: [&str; 42] = [
     "identity_accept_invitation",
     "identity_billing_due_tenants",
     "identity_change_password",
@@ -150,6 +152,8 @@ const IDENTITY_FUNCTIONS: [&str; 40] = [
     "identity_purge_invitation",
     "identity_purge_pending_registration",
     "identity_purge_platform_audit",
+    "identity_purge_platform_email_code",
+    "identity_purge_platform_pending_sign_in",
     "identity_purge_push",
     "identity_purge_registration_failure",
     "identity_purge_sync_change",

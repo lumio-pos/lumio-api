@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::common::{
@@ -8,13 +8,13 @@ use crate::common::{
     fixture::ok,
     from_peer, is_token,
     platform::{
-        Authenticator, COMPLETE_SETUP, CONSOLE_COOKIE, Invited, PLATFORM_SIGN_IN, Platform,
-        START_SETUP, post_on_console, read_session,
+        Authenticator, CLEARED_SIGN_IN_COOKIE, COMPLETE_SETUP, Invited, PLATFORM_SIGN_IN, Platform,
+        START_SETUP, console_cookie, cookies_set, get_with_cookie, post_on_console, read_session,
     },
     run, scalar, send,
 };
 
-const FINISHED: &str = "select count(*) from platform_staff where password_hash is not null";
+const FINISHED: &str = "select count(*) from platform_staff where totp_seed is not null";
 
 // Neither call takes the link, and nobody got access by trying.
 async fn assert_link_refused(p: &mut Platform, token: &str) {
@@ -52,7 +52,18 @@ async fn a_link_leads_over_the_set_up_to_a_session() {
     let codes: BTreeSet<String> =
         serde_json::from_value(ok(&reply)["recoveryCodes"].clone()).unwrap();
     assert_eq!(codes.len(), 10);
-    assert!(!reply.headers.contains_key(header::SET_COOKIE));
+    // It is a sign-in too, and the console reads the session that it started.
+    let [session, cleared] = cookies_set(&reply)[..] else {
+        panic!("{:?}", cookies_set(&reply));
+    };
+    assert_eq!(cleared, CLEARED_SIGN_IN_COOKIE);
+    let (cookie, _) = session.split_once(';').unwrap();
+    let (_, token) = cookie.split_once('=').unwrap();
+    assert!(is_token(token));
+    assert_eq!(session, console_cookie(token));
+    let read = send(&p.app, read_session(cookie)).await;
+    assert_eq!(ok(&read)["staffId"], invited.id.to_string());
+    run(&mut p.superuser, "delete from platform_session").await;
 
     let sign_in = |code: &str| {
         let body = json!({"email": invited.email, "password": PASSWORD, "code": code});
@@ -74,11 +85,8 @@ async fn a_link_leads_over_the_set_up_to_a_session() {
     let signed_in = SignedIn::of(&reply);
     assert!(is_token(&signed_in.token));
     assert_eq!(
-        reply.headers[header::SET_COOKIE],
-        format!(
-            "{CONSOLE_COOKIE}={}; Path=/; Max-Age=28800; Secure; HttpOnly; SameSite=Strict",
-            signed_in.token
-        )
+        cookies_set(&reply),
+        [&console_cookie(&signed_in.token), CLEARED_SIGN_IN_COOKIE]
     );
     let read = send(&p.app, read_session(&signed_in.cookie)).await;
     assert_eq!(ok(&read)["csrfToken"], signed_in.csrf);
@@ -102,17 +110,18 @@ async fn a_link_leads_over_the_set_up_to_a_session() {
         .collect();
     let set_up = &entries[0].3;
     assert!(set_up["clientAddress"].as_str().unwrap().starts_with("10."));
+    assert_eq!(set_up["factor"], "totp");
     assert_eq!(
         done,
         [
             ("staff.set_up", set_up),
             (
                 "staff.sign_in_failed",
-                &json!({"clientAddress": "2001:db8:1::", "factor": "code"})
+                &json!({"clientAddress": "2001:db8:1::", "factor": "code", "firstStep": "password"})
             ),
             (
                 "staff.sign_in",
-                &json!({"clientAddress": "2001:db8:1::", "factor": "totp"})
+                &json!({"clientAddress": "2001:db8:1::", "factor": "totp", "firstStep": "password"})
             ),
         ]
     );
@@ -209,4 +218,29 @@ async fn of_two_finishes_at_once_one_passes_and_an_opening_between_them_takes_no
         let body = json!({"email": invited.email, "password": PASSWORD, "code": code});
         ok(&p.post(PLATFORM_SIGN_IN, body).await);
     }
+}
+
+// The person signs in with a code by email from then on, and counts as somebody with access.
+#[tokio::test]
+async fn a_set_up_without_a_password_gives_access_and_no_way_in_with_one() {
+    let mut p = Platform::start().await;
+    let role = p.owner_role().await;
+    let invited = p.invite(role).await;
+    let phone = p.open(&invited).await;
+
+    let body = json!({"token": invited.token, "code": phone.code(0)});
+    let reply = p.post(COMPLETE_SETUP, body).await;
+    ok(&reply);
+    let (cookie, _) = cookies_set(&reply)[0].split_once(';').unwrap();
+    let staff = send(&p.app, get_with_cookie("/platform/staff", cookie)).await;
+    assert_eq!(ok(&staff)[0]["hasAccess"], true);
+    assert_eq!(ok(&staff)[0]["setupLinkExpiresAt"], Value::Null);
+
+    let recovery_code = ok(&reply)["recoveryCodes"][0].as_str().unwrap();
+    for (password, code) in [(PASSWORD, phone.code(1)), ("", recovery_code.to_owned())] {
+        let body = json!({"email": invited.email, "password": password, "code": code});
+        let refused = p.post(PLATFORM_SIGN_IN, body).await;
+        assert_error(&refused, StatusCode::UNAUTHORIZED, "E-700001", "_root");
+    }
+    assert_eq!(p.log().await.len(), 1);
 }

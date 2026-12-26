@@ -7,6 +7,7 @@ use axum::{
     Json,
     extract::{ConnectInfo, State},
     http::HeaderMap,
+    response::IntoResponse,
 };
 use sea_orm::prelude::TimeDateTimeWithTimeZone;
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,7 @@ use super::ConsoleMissing;
 use crate::{
     api::{
         client_key::client_key,
+        cookie,
         envelope::{Meta, object_result, success_body},
         error::{
             ApiError, CrossSiteRequest, DatabaseUnavailable, Internal, PayloadTooLarge,
@@ -95,7 +97,7 @@ success_body!(
     operation_id = "startPlatformSetup",
     tag = crate::api::PLATFORM_TAG,
     summary = "Open a set-up link",
-    description = "Returns the person of the link and a new secret for the authenticator app. The token is the credential, so the route needs no session, and it comes in the body, so it is in no URL and no log. Every call makes a new secret, and the one before it is worth nothing. So only the page that was opened last can finish, and after a reload the person scans again. Nothing else changes, and nothing is recorded. A token that is malformed, unknown, used, replaced or past its 24 hours answers `E-700002`. It shares the budget of 20 requests in 10 minutes per client address with `createPlatformSession` and `completePlatformSetup`, and over it answers 429 `E-100007`.",
+    description = "Returns the person of the link and a new secret for the authenticator app. The token is the credential, so the route needs no session, and it comes in the body, so it is in no URL and no log. Every call makes a new secret, and the one before it is worth nothing. So only the page that was opened last can finish, and after a reload the person scans again. Nothing else changes, and nothing is recorded. A token that is malformed, unknown, used, replaced or past its 24 hours answers `E-700002`. The public operations of the console share a budget of 60 requests in 10 minutes per client address, and over it answer 429 `E-100007`.",
     request_body(
         content = PlatformSetupStart,
         description = "The token of the link.",
@@ -172,9 +174,9 @@ pub(super) struct PlatformSetupComplete {
         examples("3f9a1c5e7b2d40869e1a7c3b5d8f02a46c9e1b7d3a5f80c2e4b6d9a1c3e5f708")
     )]
     token: String,
-    /// The password to sign in with from now on.
+    /// The password for `createPlatformSession`. Without one the person signs in with a code by email and the authenticator app. Null counts as absent.
     #[schema(format = Password, min_length = 8, max_length = 128, examples("teh-manis-sore"))]
-    password: String,
+    password: Option<String>,
     /// The 6 digits that the authenticator app shows for the latest `secret` of this link. Spaces do not matter.
     #[schema(examples("482913"))]
     code: String,
@@ -237,11 +239,11 @@ success_body!(
     path = "/platform/auth/setup",
     operation_id = "completePlatformSetup",
     tag = crate::api::PLATFORM_TAG,
-    summary = "Finish a set-up with a password and a first code",
-    description = "Stores the password, the second factor and ten new recovery codes together and uses the link up. The token is the credential, so the route needs no session, and it signs nobody in: the person calls `createPlatformSession`. The token is checked first, then the length of the password, then the code. A wrong code answers `E-700003` and leaves the link as it is, so the person tries again. A code of the secret of an earlier `startPlatformSetup` is a wrong one. The accepted code counts as used, so the first sign-in needs the next one. A repeat after a success answers `E-700002`. When the first answer was lost, the person can sign in but never saw the recovery codes, and an Owner sends a new link. The set-up is recorded as `staff.set_up`. When too many passwords are being hashed, it answers 429 `E-110009` and the link stays valid. It shares the budget of 20 requests in 10 minutes per client address with `createPlatformSession` and `startPlatformSetup`, and over it answers 429 `E-100007`.",
+    summary = "Finish a set-up with a first code of the authenticator app",
+    description = "Stores the second factor, ten new recovery codes and the password, when there is one, together, uses the link up and starts a session. The token is the credential, so the route needs no session. The session cookie `__Host-lumio_console` comes in `Set-Cookie`, and `getPlatformSession` returns the session with its `csrfToken`. The token is checked first, then the length of the password, then the code. A wrong code answers `E-700003` and leaves the link as it is, so the person tries again. A code of the secret of an earlier `startPlatformSetup` is a wrong one. The accepted code counts as used, so a sign-in right after it needs the next one. A repeat after a success answers `E-700002`. When the first answer was lost, the person can sign in but never saw the recovery codes, and an Owner sends a new link. The set-up is recorded as `staff.set_up`, which stands for the sign-in too. When too many passwords are being hashed, it answers 429 `E-110009` and the link stays valid. The public operations of the console share a budget of 60 requests in 10 minutes per client address, and over it answer 429 `E-100007`.",
     request_body(
         content = PlatformSetupComplete,
-        description = "The token of the link, the new password and a code of the authenticator app.",
+        description = "The token of the link, a code of the authenticator app and, for a person who signs in with one, a password.",
         example = json!({
             "token": "3f9a1c5e7b2d40869e1a7c3b5d8f02a46c9e1b7d3a5f80c2e4b6d9a1c3e5f708",
             "password": "teh-manis-sore",
@@ -249,7 +251,12 @@ success_body!(
         }),
     ),
     responses(
-        (status = OK, description = "The set-up is finished, and the person can sign in.", body = PlatformSetupResultBody),
+        (
+            status = OK,
+            description = "The set-up is finished, and the person is signed in.",
+            body = PlatformSetupResultBody,
+            headers(("set-cookie" = String, description = "Sent twice: the session cookie `__Host-lumio_console=<token>; Path=/; Max-Age=28800; Secure; HttpOnly; SameSite=Strict`, whose token is 64 lowercase hex characters, and the cookie of a sign-in under way, cleared: `__Host-lumio_console_sign_in=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict`.")),
+        ),
         (status = BAD_REQUEST, response = inline(CompleteSetupInvalid)),
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = NOT_FOUND, response = inline(ConsoleMissing)),
@@ -265,7 +272,7 @@ pub(super) async fn complete_platform_setup(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     ApiJson(body): ApiJson<PlatformSetupComplete>,
-) -> Result<Json<PlatformSetupResultBody>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     let token = SetupToken::parse(&body.token).ok_or(ApiError::InvalidSetupLink)?;
     let tx = console.database.begin().await.map_err(database_error)?;
     let link = setup_link::find_live(&tx, &token)
@@ -275,16 +282,24 @@ pub(super) async fn complete_platform_setup(
     // The one connection of the platform is not held while the password is hashed.
     tx.commit().await.map_err(database_error)?;
 
-    let password = Password::parse(body.password).ok_or(ApiError::InvalidPassword)?;
+    let password = body
+        .password
+        .map(|password| Password::parse(password).ok_or(ApiError::InvalidPassword))
+        .transpose()?;
     let now = step_at(TimeDateTimeWithTimeZone::now_utc().unix_timestamp());
     let secret = console.key.totp_secret(link.staff_id, &link.totp_seed);
     let totp_step = TotpCode::parse(&body.code)
         .and_then(|code| secret.matching_step(&code, now, None))
         .ok_or(ApiError::InvalidSetupCode)?;
-    let password_hash = identity
-        .hash_password(password)
-        .await
-        .map_err(identity_error)?;
+    let password_hash = match password {
+        Some(password) => Some(
+            identity
+                .hash_password(password)
+                .await
+                .map_err(identity_error)?,
+        ),
+        None => None,
+    };
     let recovery_codes = (0..RECOVERY_CODES)
         .map(|_| RecoveryCode::generate())
         .collect::<Result<Vec<_>, _>>()
@@ -300,24 +315,23 @@ pub(super) async fn complete_platform_setup(
     };
     let client_address = client_key(peer.ip(), &headers);
     let tx = console.database.begin().await.map_err(database_error)?;
-    if !setup_link::finish(&tx, &token, link, access, client_address)
+    let session = setup_link::finish(&tx, &token, link, access, client_address)
         .await
-        .map_err(database_error)?
-    {
-        return Err(ApiError::InvalidSetupLink);
-    }
+        .map_err(identity_error)?
+        .ok_or(ApiError::InvalidSetupLink)?;
     tx.commit().await.map_err(database_error)?;
-    Ok(Json(PlatformSetupResultBody::new(
-        PlatformSetupResult {
-            recovery_codes: recovery_codes.iter().map(RecoveryCode::shown).collect(),
-        },
-        Meta::default(),
-    )))
+    let result = PlatformSetupResult {
+        recovery_codes: recovery_codes.iter().map(RecoveryCode::shown).collect(),
+    };
+    Ok((
+        cookie::start_console_session(&session)?,
+        Json(PlatformSetupResultBody::new(result, Meta::default())),
+    ))
 }
 
 response_examples!(
     CompleteSetupInvalid,
-    "The body is not valid JSON or does not match the schema (`E-100005`), the set-up link is malformed, unknown, used, replaced or past its 24 hours (`E-700002`), `password` is not 8 to 128 characters (`E-110002`), or the code does not belong to the latest secret of the link or its 30 seconds are over (`E-700003`). The first field to fail is reported.",
+    "The body is not valid JSON or does not match the schema (`E-100005`), the set-up link is malformed, unknown, used, replaced or past its 24 hours (`E-700002`), `password` is there and is not 8 to 128 characters (`E-110002`), or the code does not belong to the latest secret of the link or its 30 seconds are over (`E-700003`). The first field to fail is reported.",
     [
         (
             "invalidSetupLink",

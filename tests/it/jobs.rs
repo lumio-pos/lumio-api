@@ -205,6 +205,7 @@ async fn the_purge_removes_only_what_is_expired() {
             ("purge_sync_tombstones", 1),
             ("purge_push", 0),
             ("purge_platform_audit", 0),
+            ("purge_platform_sign_ins", 0),
         ]
     );
     assert_eq!(

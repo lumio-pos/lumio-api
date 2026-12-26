@@ -11,8 +11,8 @@ const INTERVAL: Duration = Duration::from_secs(3600);
 const BATCH: i32 = 1000;
 
 // The functions are in the migrations 20261220000003_job_purge_functions.sql,
-// 20261220000004_sync_changes.sql, 20261220000023_push_alerts.sql and
-// 20261224700001_create_platform_tables.sql. Password reset tokens are not here:
+// 20261220000004_sync_changes.sql, 20261220000023_push_alerts.sql,
+// 20261224700001_create_platform_tables.sql and 20261226000002_add_platform_email_sign_in.sql. Password reset tokens are not here:
 // identity_request_reset deletes the expired ones.
 pub(super) fn jobs() -> Vec<Job> {
     vec![
@@ -29,6 +29,13 @@ pub(super) fn jobs() -> Vec<Job> {
         job("purge_sync_tombstones", &["identity_purge_sync_change"]),
         job("purge_push", &["identity_purge_push"]),
         job("purge_platform_audit", &["identity_purge_platform_audit"]),
+        job(
+            "purge_platform_sign_ins",
+            &[
+                "identity_purge_platform_email_code",
+                "identity_purge_platform_pending_sign_in",
+            ],
+        ),
     ]
 }
 
