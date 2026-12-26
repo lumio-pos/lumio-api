@@ -841,6 +841,13 @@ fn base_document() -> OpenApi {
                     ))),
                 )
                 .security_scheme(
+                    "platformSignIn",
+                    SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                        "__Host-lumio_console_sign_in",
+                        "The cookie of a sign-in to the console that waits for its second step, set by `confirmPlatformEmailSignIn`. It holds an opaque token of 64 lowercase hex characters and lives 10 minutes. It is no session: only the sign-in reads it.",
+                    ))),
+                )
+                .security_scheme(
                     "csrf",
                     SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
                         "x-csrf-token",

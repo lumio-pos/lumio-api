@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use reqwest::{Client, StatusCode, redirect::Policy};
+use reqwest::{Client, ClientBuilder, StatusCode, redirect::Policy};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -13,7 +13,10 @@ use budget::{Admission, MailBudget, Pool};
 use crate::{
     WebOrigin,
     identity::{Email, InvitationToken, RegistrationCode, ResetToken, SetupToken},
-    platform::setup_link::{self, SETUP_LINK_HOURS},
+    platform::{
+        email_code::{self, EmailCode},
+        setup_link::{self, SETUP_LINK_HOURS},
+    },
 };
 
 mod budget;
@@ -23,6 +26,10 @@ pub const RESEND_ENDPOINT: &str = "https://api.resend.com/emails";
 
 // A slow Resend must not pile up tasks on the VM, and nothing is retried.
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+
+// Shorter than the whole, so a connection that is never made is told from an answer that is late:
+// only in the second case the email may have gone out.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 // The lifetimes the identity migrations give the code and the link.
 const CODE_MINUTES: u32 = 10;
@@ -56,6 +63,10 @@ pub enum Message {
         token: SetupToken,
         console_origin: WebOrigin,
     },
+    PlatformSignInCode {
+        to: Email,
+        code: EmailCode,
+    },
 }
 
 impl Message {
@@ -66,17 +77,19 @@ impl Message {
             Self::PasswordReset { .. } => "password_reset",
             Self::Invitation { .. } => "invitation",
             Self::PlatformSetup { .. } => "platform_setup",
+            Self::PlatformSignInCode { .. } => "platform_sign_in_code",
         }
     }
 
     // None for a set-up link. Its routes refuse one over their limit, because a link dropped here would
-    // already have ended the access of a person.
+    // already have ended the access of a person. None for a sign-in code either: strangers could use a
+    // pool up, and each person has a limit in the database.
     fn pool(&self) -> Option<Pool> {
         match self {
             Self::RegistrationCode { .. } => Some(Pool::SignUp),
             Self::AccountExists { .. } | Self::PasswordReset { .. } => Some(Pool::Account),
             Self::Invitation { .. } => Some(Pool::Invitation),
-            Self::PlatformSetup { .. } => None,
+            Self::PlatformSetup { .. } | Self::PlatformSignInCode { .. } => None,
         }
     }
 
@@ -132,12 +145,22 @@ impl Message {
                 to,
                 "Set up your access to the Lumio console",
                 format!(
-                    "Open this link to choose your password and to connect an authenticator \
-                     app:\n\n{}\n\n\
+                    "Open this link to set up how you sign in to the console:\n\n{}\n\n\
                      The link is valid for {SETUP_LINK_HOURS} hours and works once. If you had \
                      access before, it has ended. If you did not expect this email, do not open \
                      the link and tell an Owner of the console.",
                     setup_link::url(console_origin, token)
+                ),
+            ),
+            Self::PlatformSignInCode { to, code } => (
+                to,
+                "Your code for the Lumio console",
+                format!(
+                    "Your code to sign in to the Lumio console is {}.\n\n\
+                     It is valid for {} minutes and works once. If you did not ask for it, ignore \
+                     this email.",
+                    code.shown(),
+                    email_code::CODE_MINUTES
                 ),
             ),
         };
@@ -212,12 +235,23 @@ enum MailError {
 
 impl MailError {
     fn from_request(error: &reqwest::Error) -> Self {
-        if error.is_timeout() {
-            Self::Timeout
-        } else if error.is_connect() {
+        // A connection that was not made in time is both.
+        if error.is_connect() {
             Self::Connect
+        } else if error.is_timeout() {
+            Self::Timeout
         } else {
             Self::Request
+        }
+    }
+
+    /// Whether Resend cannot have taken the email. After a timeout, a broken connection or a 5xx,
+    /// which a proxy can give too, it may have.
+    fn is_unsent(&self) -> bool {
+        match self {
+            Self::Status(status) => status.is_client_error(),
+            Self::Connect => true,
+            Self::Timeout | Self::Request => false,
         }
     }
 }
@@ -309,7 +343,8 @@ impl MailTransport {
         key: ResendApiKey,
         from: MailFrom,
     ) -> Result<Self, MailClientError> {
-        let client = hardened_client(SEND_TIMEOUT).map_err(MailClientError)?;
+        let client = build_client(hardened_builder(SEND_TIMEOUT).connect_timeout(CONNECT_TIMEOUT))
+            .map_err(MailClientError)?;
         Ok(Self::new(Kind::Resend(Arc::new(Resend {
             client,
             endpoint: endpoint.to_owned(),
@@ -337,6 +372,10 @@ impl MailTransport {
 /// directly, so a proxy variable must not reroute it. The error is the reason, because reqwest's
 /// own text for a builder failure is only "builder error".
 pub(crate) fn hardened_client(timeout: Duration) -> Result<Client, String> {
+    build_client(hardened_builder(timeout))
+}
+
+fn hardened_builder(timeout: Duration) -> ClientBuilder {
     install_crypto_provider();
     Client::builder()
         // Resend answers 403 to a request without one, and reqwest sends none by itself.
@@ -344,10 +383,12 @@ pub(crate) fn hardened_client(timeout: Duration) -> Result<Client, String> {
         .timeout(timeout)
         .redirect(Policy::none())
         .no_proxy()
-        .build()
-        .map_err(|error| {
-            std::error::Error::source(&error).map_or_else(|| error.to_string(), ToString::to_string)
-        })
+}
+
+fn build_client(builder: ClientBuilder) -> Result<Client, String> {
+    builder.build().map_err(|error| {
+        std::error::Error::source(&error).map_or_else(|| error.to_string(), ToString::to_string)
+    })
 }
 
 /// Installs ring as the process-wide rustls provider. reqwest, built with `rustls-no-provider`,
@@ -391,6 +432,16 @@ impl Mailer {
     /// caller answers as if it had gone, so the budget shows nothing about the address. A message
     /// over the in-flight limit waits in its task for a slot.
     pub fn send(&self, message: Message) {
+        self.send_or(message, async {});
+    }
+
+    /// As `send` for a message in no pool, and runs `unsent` when the email did not go out: Resend
+    /// answered with a 4xx, or no connection was made.
+    pub(crate) fn send_or(
+        &self,
+        message: Message,
+        unsent: impl Future<Output = ()> + Send + 'static,
+    ) {
         if let Some(pool) = message.pool() {
             match self.budget.admit(pool, Instant::now()) {
                 Admission::Sent => {}
@@ -414,11 +465,15 @@ impl Mailer {
             // wait. Held until the send ends, so the in-flight limit counts it.
             let Ok(_permit) = Arc::clone(&mailer.budget.in_flight).acquire_owned().await else {
                 tracing::error!(kind = message.kind(), "email not sent, mail slots closed");
+                unsent.await;
                 return;
             };
             let mail = message.render(&mailer.web_origin);
             if let Err(error) = mailer.deliver(&mail).await {
                 tracing::warn!(kind = mail.kind, %error, "email not sent");
+                if error.is_unsent() {
+                    unsent.await;
+                }
             }
         });
     }
@@ -503,7 +558,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_spent_pool_drops_a_setup_link() {
+    async fn no_spent_pool_drops_a_setup_link_or_a_sign_in_code() {
         let invitation = || Message::Invitation {
             to: address(),
             token: InvitationToken::generate().unwrap(),
@@ -513,7 +568,11 @@ mod tests {
             token: SetupToken::generate().unwrap(),
             console_origin: WebOrigin::parse("https://console.lumio.test").unwrap(),
         };
-        let logs = logs_of([invitation(), invitation(), setup(), setup()]).await;
+        let code = || Message::PlatformSignInCode {
+            to: address(),
+            code: EmailCode::generate().unwrap(),
+        };
+        let logs = logs_of([invitation(), invitation(), setup(), setup(), code(), code()]).await;
 
         let dropped = dropped(&logs);
         assert_eq!(dropped.len(), 1, "{logs}");

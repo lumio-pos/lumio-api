@@ -1,12 +1,12 @@
-// The sign-in of the Lumio staff (`docs/contract/platform.md`, "createPlatformSession"). The password
-// is checked between two transactions, because a hash takes long and the platform has one connection.
-// The second one holds the lock of the staff row, so of two requests with one code the later one
-// finds it used.
+// The sign-in of the Lumio staff (`docs/contract/platform.md`): with the password and the code in one
+// request, and the second step after a code by email. The password is checked between two
+// transactions, because a hash takes long and the platform has one connection. Every code is checked
+// under the lock of the staff row, so of two requests with one code the later one finds it used.
 
 use std::net::IpAddr;
 
 use sea_orm::{
-    ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, FromQueryResult, Statement,
+    ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, FromQueryResult, Statement, Value,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
 };
 use serde::Serialize;
@@ -16,6 +16,7 @@ use super::{
     Console,
     audit::{self, Actor},
     key::ConsoleKey,
+    pending_sign_in,
     recovery::RecoveryCode,
     session::{self, PlatformSession},
     totp::{TotpCode, step_at},
@@ -25,7 +26,9 @@ use crate::{
     identity::{Email, Identity, IdentityError, Password, SessionToken},
 };
 
-/// What a person sends to sign in, and from where.
+const PASSWORD_STEP: &str = "password";
+
+/// What a person sends to sign in with a password, and from where.
 pub(crate) struct Attempt {
     pub email: Email,
     pub password: Password,
@@ -48,16 +51,21 @@ pub(crate) async fn sign_in(
         .await?;
 
     let tx = console.database.begin().await?;
-    let person = lock_person(&tx, &attempt.email).await?;
+    let person = lock_person(
+        &tx,
+        "email = $1 and password_hash is not null",
+        attempt.email.as_str().into(),
+    )
+    .await?;
     let factor = check_code(&tx, &console.key, person.as_ref(), &attempt.code).await?;
     // A new set-up link or a finished set-up since the check makes the checked hash an old one.
     let password_is_right = password_ok
         && person
             .as_ref()
-            .is_some_and(|person| checked_hash.as_ref() == Some(&person.password_hash));
+            .is_some_and(|person| checked_hash == person.password_hash);
     match (person, factor) {
         (Some(person), Some(factor)) if password_is_right => {
-            accept(tx, person, factor, attempt.client_address)
+            accept(tx, person, factor, PASSWORD_STEP, attempt.client_address)
                 .await
                 .map(Some)
         }
@@ -67,13 +75,50 @@ pub(crate) async fn sign_in(
                 (false, Some(_)) => WrongPart::Password,
                 (false, None) => WrongPart::Both,
             };
-            refuse(tx, person, wrong, attempt.client_address).await?;
+            refuse(tx, person, wrong, PASSWORD_STEP, attempt.client_address).await?;
             Ok(None)
         }
     }
 }
 
-/// The hash to check a password against. None for an unknown email and an unfinished set-up.
+/// Checks the code of the person whose first step the token stands for and starts a session, or
+/// refuses with none. A wrong code leaves the pending sign-in and counts as in `sign_in`.
+pub(crate) async fn complete(
+    console: &Console,
+    token: &SessionToken,
+    code: &str,
+    client_address: IpAddr,
+) -> Result<Option<(SessionToken, PlatformSession)>, IdentityError> {
+    let tx = console.database.begin().await?;
+    let pending = pending_sign_in::find(&tx, token)
+        .await?
+        .ok_or(IdentityError::PlatformSignInNotUnderWay)?;
+    let person = lock_person(
+        &tx,
+        "id = $1 and totp_seed is not null",
+        pending.staff_id.into(),
+    )
+    .await?;
+    // Another request with this cookie or a new set-up link can have ended it before the lock came.
+    if pending_sign_in::find(&tx, token).await?.is_none() {
+        return Err(IdentityError::PlatformSignInNotUnderWay);
+    }
+    let factor = check_code(&tx, &console.key, person.as_ref(), code).await?;
+    match (person, factor) {
+        (Some(person), Some(factor)) => {
+            pending_sign_in::delete(&tx, token).await?;
+            let session = accept(tx, person, factor, &pending.first_step, client_address).await?;
+            Ok(Some(session))
+        }
+        (person, _) => {
+            let first_step = &pending.first_step;
+            refuse(tx, person, WrongPart::Code, first_step, client_address).await?;
+            Ok(None)
+        }
+    }
+}
+
+/// The hash to check a password against. None for an unknown email and a person without a password.
 async fn password_hash(
     database: &PlatformDatabase,
     email: &Email,
@@ -90,25 +135,30 @@ async fn password_hash(
     row.map_or(Ok(None), |row| row.try_get_by_index(0))
 }
 
-/// A member of the staff who can sign in now: the set-up is finished and no lock runs.
+/// A member of the staff whose code can sign in now: the set-up is finished and no lock runs.
 #[derive(FromQueryResult)]
 struct Person {
     id: Uuid,
     name: String,
-    password_hash: String,
+    password_hash: Option<String>,
     totp_seed: Vec<u8>,
     totp_last_step: i64,
 }
 
-async fn lock_person(tx: &DatabaseTransaction, email: &Email) -> Result<Option<Person>, DbErr> {
+async fn lock_person(
+    tx: &DatabaseTransaction,
+    condition: &'static str,
+    value: Value,
+) -> Result<Option<Person>, DbErr> {
     Person::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "select id, name::text as name, password_hash, totp_seed, totp_last_step
-         from platform_staff
-         where email = $1 and password_hash is not null
-             and (locked_until is null or locked_until <= now())
-         for no key update",
-        [email.as_str().into()],
+        format!(
+            "select id, name::text as name, password_hash, totp_seed, totp_last_step
+             from platform_staff
+             where {condition} and (locked_until is null or locked_until <= now())
+             for no key update"
+        ),
+        [value],
     ))
     .one(tx)
     .await
@@ -160,6 +210,7 @@ async fn accept(
     tx: DatabaseTransaction,
     person: Person,
     factor: SecondFactor,
+    first_step: &str,
     client_address: IpAddr,
 ) -> Result<(SessionToken, PlatformSession), IdentityError> {
     let (factor, step) = match factor {
@@ -191,7 +242,11 @@ async fn accept(
             staff_id: Some(person.id),
         },
         "staff.sign_in",
-        Some(json!({"clientAddress": client_address, "factor": factor})),
+        Some(json!({
+            "clientAddress": client_address,
+            "factor": factor,
+            "firstStep": first_step,
+        })),
     )
     .await?;
     // It waits for the disk, unlike a refusal: after a crash the code must still be used.
@@ -214,6 +269,7 @@ async fn refuse(
     tx: DatabaseTransaction,
     person: Option<Person>,
     wrong: WrongPart,
+    first_step: &str,
     client_address: IpAddr,
 ) -> Result<(), DbErr> {
     // Only a write waits for the disk at the commit, which would show that there is an account. A
@@ -250,9 +306,13 @@ async fn refuse(
             [
                 person.map(|person| person.id).into(),
                 counted.into(),
-                json!({"clientAddress": client_address, "factor": wrong})
-                    .to_string()
-                    .into(),
+                json!({
+                    "clientAddress": client_address,
+                    "factor": wrong,
+                    "firstStep": first_step,
+                })
+                .to_string()
+                .into(),
             ],
         ))
         .await?;

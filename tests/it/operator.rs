@@ -62,8 +62,11 @@ const OPERATOR_FUNCTIONS: [&str; 6] = [
 ];
 // Every right of lumio_operator on a table, with the columns where it does not have the whole table.
 // It cannot change or delete an entry of the log, make a second Owner role or change an email.
-const OPERATOR_TABLE_RIGHTS: [&str; 6] = [
+const OPERATOR_TABLE_RIGHTS: [&str; 8] = [
     "platform_audit: insert(actor action staff_id details), select",
+    "platform_email_code: delete, insert(staff_id code_hash expires_at), select, \
+     update(ended_at is_unsent)",
+    "platform_pending_sign_in: delete, insert, select",
     "platform_recovery_code: delete, insert, select",
     "platform_role: delete, insert(id name permissions create_hash), select, \
      update(name permissions)",

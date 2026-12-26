@@ -66,10 +66,10 @@ const ENROLMENT: Budget = Budget::new(20, HOUR);
 // owner app: it is still half a try a second for anyone guessing a 256-bit token.
 const DEVICE_REFRESH: Budget = Budget::new(300, Duration::from_secs(10 * 60));
 
-// The few staff of Lumio sign in to the console a few times a day. 20 in 10 minutes leaves room for
-// typing errors and for the first day of a new colleague, and one address still gets less than 3,000
-// tries a day (assessment).
-const PLATFORM_ACCESS: Budget = Budget::new(20, Duration::from_secs(10 * 60));
+// The few staff of Lumio sign in to the console a few times a day, and one sign-in with an email code
+// takes 3 requests. 60 in 10 minutes leaves room for typing errors and for colleagues who share an
+// address, and one address still gets less than 9,000 tries a day (assessment).
+const PLATFORM_ACCESS: Budget = Budget::new(60, Duration::from_secs(10 * 60));
 
 // One mailbox gets at most 3 sign-up emails an hour. 72 codes a day then give at most 5 + 71 = 76
 // wrong codes (5 on the first code, then 1 per code), so a third party cannot reach the 100 wrong
@@ -199,6 +199,9 @@ const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 10] = [
         Method::POST,
         &[
             "/platform/auth/sign-in",
+            "/platform/auth/sign-in/email/start",
+            "/platform/auth/sign-in/email",
+            "/platform/auth/sign-in/second-step",
             "/platform/auth/setup/start",
             "/platform/auth/setup",
         ],

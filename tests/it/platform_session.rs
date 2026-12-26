@@ -119,7 +119,11 @@ async fn no_credential_of_a_shop_opens_the_console_and_none_of_the_console_a_sho
         (header::COOKIE, format!("{COOKIE_NAME}={}", staff.token)),
         (header::AUTHORIZATION, format!("Bearer {}", staff.token)),
     ];
-    for (method, path) in operations_where(|_, operation| needs_credential(operation)) {
+    // The second step of a sign-in takes a cookie that is no session (`platform_email_sign_in.rs`).
+    let needs_session = |operation: &Value| {
+        needs_credential(operation) && operation["security"][0].get("platformSignIn").is_none()
+    };
+    for (method, path) in operations_where(|_, operation| needs_session(operation)) {
         let (credentials, csrf) = if is_platform(&path) {
             (&of_shop[..], &shop.csrf)
         } else {

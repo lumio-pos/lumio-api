@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use axum::{
     Json,
     extract::{ConnectInfo, State},
-    http::{HeaderMap, header::SET_COOKIE},
+    http::HeaderMap,
     response::IntoResponse,
 };
 use serde::Deserialize;
@@ -49,7 +49,7 @@ pub(super) struct PlatformSessionCreate {
     operation_id = "createPlatformSession",
     tag = crate::api::PLATFORM_TAG,
     summary = "Sign in to the console of Lumio staff",
-    description = "Checks the email, the password and the second factor in one request and starts a session. The session cookie `__Host-lumio_console` comes in `Set-Cookie`, and the `csrfToken` to send in `x-csrf-token` is in the result. Every sign-in makes a new token. The codes of the 30 seconds before and after the current ones pass too. A code signs in once: it and every older code are refused after it, and a recovery code is gone. With a wrong password a recovery code is not used up. An unknown email, a wrong password, a wrong or used code, a locked account, a set-up that is not finished and a value that cannot be an email, a password or a code all answer the same `E-700001`, so the answer does not tell which part was wrong. Five failures with either the password or the code right lock the account for 15 minutes. A failure with both wrong is not counted, so the email alone locks nobody out. While the account is locked even the right password and code fail, the lock is not extended, and a session that is running goes on. A complete sign-in, the end of a lock and a new set-up link start the count again. A sign-in is recorded as `staff.sign_in` and a failure as `staff.sign_in_failed`. No entry is written for an email that nobody has, an account that is locked or not set up, a password outside 8 to 128 characters, and more than five failures with both wrong in 15 minutes. The session ends 30 minutes after the latest request, and 8 hours after sign-in whatever happens. When too many passwords are being hashed, it answers 429 `E-110009`. A client address gets at most 20 requests in 10 minutes on this route, `startPlatformSetup` and `completePlatformSetup` together, and the next ones answer 429 `E-100007`.",
+    description = "Checks the email, the password and the second factor in one request and starts a session. The session cookie `__Host-lumio_console` comes in `Set-Cookie`, and the `csrfToken` to send in `x-csrf-token` is in the result. Every sign-in makes a new token, and it clears the cookie of a sign-in with an email code that is under way. The codes of the 30 seconds before and after the current ones pass too. A code signs in once: it and every older code are refused after it, and a recovery code is gone. With a wrong password a recovery code is not used up. An unknown email, a wrong password, a wrong or used code, a locked account, a set-up that is not finished, a person who has no password and a value that cannot be an email, a password or a code all answer the same `E-700001`, so the answer does not tell which part was wrong. Five failures with either the password or the code right lock the account for 15 minutes. A failure with both wrong is not counted, so the email alone locks nobody out. While the account is locked even the right password and code fail, the lock is not extended, and a session that is running goes on. A complete sign-in, the end of a lock and a new set-up link start the count again. A sign-in is recorded as `staff.sign_in` and a failure as `staff.sign_in_failed`. No entry is written for an email that nobody has, an account that is locked, not set up or without a password, a password outside 8 to 128 characters, and more than five failures with both wrong in 15 minutes. The session ends 30 minutes after the latest request, and 8 hours after sign-in whatever happens. When too many passwords are being hashed, it answers 429 `E-110009`. The public operations of the console share a budget of 60 requests in 10 minutes per client address, and over it answer 429 `E-100007`.",
     request_body(
         content = PlatformSessionCreate,
         description = "The email, the password and a code.",
@@ -64,7 +64,7 @@ pub(super) struct PlatformSessionCreate {
             status = OK,
             description = "The session is started.",
             body = PlatformSessionBody,
-            headers(("set-cookie" = String, description = "The session cookie: `__Host-lumio_console=<token>; Path=/; Max-Age=28800; Secure; HttpOnly; SameSite=Strict`. The token is 64 lowercase hex characters.")),
+            headers(("set-cookie" = String, description = "Sent twice: the session cookie `__Host-lumio_console=<token>; Path=/; Max-Age=28800; Secure; HttpOnly; SameSite=Strict`, whose token is 64 lowercase hex characters, and the cookie of a sign-in under way, cleared: `__Host-lumio_console_sign_in=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict`.")),
         ),
         (status = BAD_REQUEST, response = inline(InvalidSignInRequest)),
         (status = UNAUTHORIZED, response = inline(PlatformSignInRefused)),
@@ -100,7 +100,7 @@ pub(super) async fn create_platform_session(
         .map_err(identity_error)?
         .ok_or(ApiError::PlatformSignInRefused)?;
     Ok((
-        [(SET_COOKIE, cookie::CONSOLE.set(&token)?)],
+        cookie::start_console_session(&token)?,
         Json(PlatformSessionBody::new(session.into(), Meta::default())),
     ))
 }
@@ -108,5 +108,5 @@ pub(super) async fn create_platform_session(
 response_type!(
     PlatformSignInRefused,
     ApiError::PlatformSignInRefused,
-    "The email, the password or the code is wrong or cannot be valid, the code was used, the account is locked, or its set-up is not finished. The causes are not told apart."
+    "The email, the password or the code is wrong or cannot be valid, the code was used, the account is locked, its set-up is not finished, or it has no password. The causes are not told apart."
 );

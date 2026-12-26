@@ -34,6 +34,10 @@ pub const GET_PLATFORM_SESSION: &str = "/platform/auth/get-session";
 pub const AUDIT_ENTRIES: &str = "/platform/audit-entries";
 pub const AUDIT_ACTORS: &str = "/platform/audit-actors";
 pub const PLATFORM_SIGN_IN: &str = "/platform/auth/sign-in";
+pub const START_EMAIL_SIGN_IN: &str = "/platform/auth/sign-in/email/start";
+pub const CONFIRM_EMAIL_SIGN_IN: &str = "/platform/auth/sign-in/email";
+pub const COMPLETE_SIGN_IN: &str = "/platform/auth/sign-in/second-step";
+pub const SIGN_IN_COOKIE: &str = "__Host-lumio_console_sign_in";
 pub const START_SETUP: &str = "/platform/auth/setup/start";
 pub const COMPLETE_SETUP: &str = "/platform/auth/setup";
 
@@ -86,8 +90,13 @@ impl Platform {
     // The emails that `app` sends from now on.
     pub async fn inbox(&mut self) -> Inbox {
         let (endpoint, requests) = stand_in(StatusCode::OK, Duration::ZERO).await;
-        self.app = app_that_mails(&self.db, resend_to(&endpoint));
+        self.mail_to(&endpoint);
         Inbox(requests)
+    }
+
+    // `app` sends its emails to this URL from now on.
+    pub fn mail_to(&mut self, endpoint: &str) {
+        self.app = app_that_mails(&self.db, resend_to(endpoint));
     }
 
     pub async fn owner(&mut self) -> Staff {
@@ -203,8 +212,49 @@ pub fn post_on_console(path: &str, body: &Value) -> Request<Body> {
         .unwrap()
 }
 
+// As `post_on_console`, from a browser that holds this cookie.
+pub fn post_with_cookie(path: &str, cookie: &str, body: &Value) -> Request<Body> {
+    let mut request = post_on_console(path, body);
+    let cookie = cookie.parse().unwrap();
+    request.headers_mut().insert(header::COOKIE, cookie);
+    request
+}
+
+// The value of a `Set-Cookie` that stores a session of the console.
+pub fn console_cookie(token: &str) -> String {
+    format!("{CONSOLE_COOKIE}={token}; Path=/; Max-Age=28800; Secure; HttpOnly; SameSite=Strict")
+}
+
+pub const CLEARED_SIGN_IN_COOKIE: &str =
+    "__Host-lumio_console_sign_in=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict";
+
+// Every cookie that an answer sets, in its order.
+pub fn cookies_set(reply: &Reply) -> Vec<&str> {
+    reply
+        .headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect()
+}
+
+/// The pair of a `Set-Cookie`, as the browser sends it back.
+pub fn cookie_pair(set_cookie: &str) -> &str {
+    set_cookie.split_once(';').unwrap().0
+}
+
+/// The code in the text of a sign-in email.
+pub fn emailed_code(text: &str) -> &str {
+    let (_, rest) = text.split_once("console is ").unwrap();
+    &rest[..12]
+}
+
 pub fn read_session(cookie: &str) -> Request<Body> {
-    on_console(Method::GET, GET_PLATFORM_SESSION)
+    get_with_cookie(GET_PLATFORM_SESSION, cookie)
+}
+
+pub fn get_with_cookie(path: &str, cookie: &str) -> Request<Body> {
+    on_console(Method::GET, path)
         .header(header::COOKIE, cookie)
         .body(Body::empty())
         .unwrap()
@@ -226,6 +276,7 @@ impl Invited {
 
 // A member of the staff who has finished the set-up with `PASSWORD`.
 pub struct Person {
+    pub id: Uuid,
     pub email: String,
     pub phone: Authenticator,
     pub recovery_codes: Vec<String>,
@@ -285,11 +336,21 @@ impl Platform {
         let body = invited.finish(PASSWORD, &phone.code(0));
         let reply = self.post(COMPLETE_SETUP, body).await;
         let person = Person {
+            id: invited.id,
             email: invited.email,
             phone,
             recovery_codes: serde_json::from_value(ok(&reply)["recoveryCodes"].clone()).unwrap(),
         };
         self.forget_used_codes().await;
+        // The set-up signs the person in too, and a test of a sign-in starts without a session.
+        run(
+            &mut self.superuser,
+            &format!(
+                "delete from platform_session where staff_id = '{}'",
+                invited.id
+            ),
+        )
+        .await;
         person
     }
 

@@ -517,7 +517,7 @@ async fn of_two_owners_who_give_up_their_access_at_once_one_is_refused() {
         last_owner(&refused);
         let owners =
             "select count(*) from platform_staff s join platform_role r on r.id = s.role_id
-             where r.is_owner and s.password_hash is not null";
+             where r.is_owner and s.totp_seed is not null";
         assert_eq!(scalar::<i64>(&mut p.superuser, owners).await, 1);
     }
 }

@@ -235,7 +235,7 @@ except where a line names 19 December 2026.
 
 ### 18. Outbound HTTP and email
 
-- **Pick.** reqwest 0.13 with default features off, `json` and `rustls-no-provider`, plus a direct `rustls` (default features off, `ring`, `std`, `tls12`) whose ring provider `MailTransport::resend` installs for the process before it builds the client. Both crates are approved (`CLAUDE.md`, "Decided on 19 December 2026"). `rustls-no-provider` pulls `rustls-platform-verifier`, which reads the roots from the OS store. HTTP/1.1 only. It sends the sign-up code and the reset link through Resend's `POST /emails` (LUM-14). 10 s timeout, no redirects, no proxy, no retries.
+- **Pick.** reqwest 0.13 with default features off, `json` and `rustls-no-provider`, plus a direct `rustls` (default features off, `ring`, `std`, `tls12`) whose ring provider `MailTransport::resend` installs for the process before it builds the client. Both crates are approved (`CLAUDE.md`, "Decided on 19 December 2026"). `rustls-no-provider` pulls `rustls-platform-verifier`, which reads the roots from the OS store. HTTP/1.1 only. It sends the sign-up code and the reset link through Resend's `POST /emails` (LUM-14). 10 s timeout, of which at most 5 s to connect, so an email that never left is told from one that may have gone out (LUM-361), no redirects, no proxy, no retries.
 - **Version.** reqwest 0.13.5 (2026-09-08), rustls 0.23.48, ring 0.17.14, rustls-platform-verifier 0.7.1 (`Cargo.toml`, `Cargo.lock`).
 - **Maturity.** Stable. The 0.12 line has had no release since 2025-12-22, and 0.13.5 is current.
 - **Why.** In 0.13 the `rustls` feature builds aws-lc-rs (C and assembly), and the ring path needs a direct `rustls` dependency, which `CLAUDE.md` approves.

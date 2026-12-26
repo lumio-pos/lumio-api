@@ -3,6 +3,7 @@
 
 mod audit_actors;
 mod audit_entries;
+mod email_sign_in;
 mod invoices;
 mod principal;
 mod roles;
@@ -60,6 +61,9 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
 fn public_router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(sign_in::create_platform_session))
+        .routes(routes!(email_sign_in::start_platform_email_sign_in))
+        .routes(routes!(email_sign_in::confirm_platform_email_sign_in))
+        .routes(routes!(email_sign_in::complete_platform_sign_in))
         .routes(routes!(setup::start_platform_setup))
         .routes(routes!(setup::complete_platform_setup))
         .layer(DefaultBodyLimit::max(PUBLIC_BODY_LIMIT))
@@ -96,6 +100,7 @@ fn schemas() -> OpenApi {
             ComponentsBuilder::new()
                 .schema_from::<audit_actors::PlatformAuditActor>()
                 .schema_from::<audit_entries::PlatformAuditEntry>()
+                .schema_from::<email_sign_in::PlatformSignInStep>()
                 .schema_from::<invoices::PlatformInvoice>()
                 .schema_from::<invoices::PlatformInvoiceTenant>()
                 .schema_from::<PlatformPermission>()

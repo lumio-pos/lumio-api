@@ -105,7 +105,7 @@ Decided on 24 December 2026:
 
 Decided on 25 December 2026:
 
-- The console of Lumio staff has no password (LUM-361, not built yet). A passkey alone is a complete sign-in. A code by email, Google and Apple are first steps that always need a second one, an authenticator app or a passkey. Apple comes last. This changes the sign-in of 23 December. The contract is `docs/contract/platform.md`, "Sign-in without a password".
+- The console of Lumio staff has no password (LUM-361). The code by email is built, passkeys and Google are not. A passkey alone is a complete sign-in. A code by email, Google and Apple are first steps that always need a second one, an authenticator app or a passkey. Apple comes last. This changes the sign-in of 23 December. The contract is `docs/contract/platform.md`, "Sign-in without a password".
 
 Decided on 26 December 2026:
 
