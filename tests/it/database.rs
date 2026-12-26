@@ -114,13 +114,14 @@ const IDENTITY_TABLES: [&str; 11] = [
     "reset_token",
 ];
 // What Lumio staff do with the data of tenants, which only lumio_operator may execute.
-const OPERATOR_FUNCTIONS: [&str; 13] = [
+const OPERATOR_FUNCTIONS: [&str; 14] = [
     "operator_extend_tenant",
     "operator_invoice_total",
     "operator_invoices",
     "operator_mark_invoice_paid",
     "operator_suspend_tenant",
     "operator_tenant_extension",
+    "operator_tenant_has_till",
     "operator_tenant_outlets",
     "operator_tenant_owners",
     "operator_tenant_suspension",

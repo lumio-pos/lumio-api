@@ -6,7 +6,9 @@
 -- id or its sequence belongs to another operation, and so does one of an enrolment that the server
 -- does not know. The tenant is the one of the transaction, by the policy of the table.
 --
--- Two statements, so that each uses its index. Their conditions repeat those of the indexes.
+-- Two statements, so that each uses its index. Their conditions repeat those of the indexes. Each
+-- marks at most 1,000 rows, because a till can send one refused sale again and again under new ids,
+-- and a push that marks them all could pass its time limit, each time that the till repeats it.
 create function identity_solve_quarantined(p_type text, p_record uuid, p_op uuid)
 returns void
 language plpgsql
@@ -15,12 +17,20 @@ set search_path = pg_catalog, public, pg_temp
 as $$
 begin
     update sync_quarantine q set solved_at = now()
-    where q.op_id = p_op
-        and q.solved_at is null and q.outlet_id is not null and q.code <> 'E-200004';
+    where q.id = any(array(
+        select p.id from sync_quarantine p
+        where p.op_id = p_op
+            and p.solved_at is null and p.outlet_id is not null and p.code <> 'E-200004'
+        limit 1000
+    ));
     if p_record is not null then
         update sync_quarantine q set solved_at = now()
-        where q.record_id = p_record and q.op_type = p_type
-            and q.solved_at is null and q.outlet_id is not null and q.code <> 'E-200004';
+        where q.id = any(array(
+            select p.id from sync_quarantine p
+            where p.record_id = p_record and p.op_type = p_type
+                and p.solved_at is null and p.outlet_id is not null and p.code <> 'E-200004'
+            limit 1000
+        ));
     end if;
 end
 $$;
@@ -28,10 +38,23 @@ $$;
 revoke all on function identity_solve_quarantined(text, uuid, uuid) from public;
 grant execute on function identity_solve_quarantined(text, uuid, uuid) to lumio_app;
 
+-- Whether the tenant has this till and did not remove it.
+create function operator_tenant_has_till(p_tenant uuid, p_device uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+    select exists (
+        select from device d
+        where d.tenant_id = p_tenant and d.id = p_device and d.revoked_at is null
+    )
+$$;
+
 -- The functions below read sync_quarantine, which has no platform_read, under the policy of the one
 -- tenant. device and outlet have that policy, so they name the tenant as well.
 
--- The tills that are not removed, each with how many failed operations it has.
 create function operator_tenant_tills(p_tenant uuid)
 returns table (
     id uuid,
@@ -95,9 +118,11 @@ begin
 end
 $$;
 
+revoke all on function operator_tenant_has_till(uuid, uuid) from public;
 revoke all on function operator_tenant_tills(uuid) from public;
 revoke all on function operator_till_failed_operations(uuid, uuid, timestamptz, uuid, bigint)
     from public;
+grant execute on function operator_tenant_has_till(uuid, uuid) to lumio_operator;
 grant execute on function operator_tenant_tills(uuid) to lumio_operator;
 grant execute on function operator_till_failed_operations(uuid, uuid, timestamptz, uuid, bigint)
     to lumio_operator;

@@ -21,9 +21,6 @@
 // It stops the same way at an operation that must be quarantined when the tenant has spent
 // `budget::MAX_QUARANTINE_BYTES`, so nothing is stored and no sequence is used up. An operation that
 // is in the quarantine already gets its answer again and is not stored twice.
-//
-// An operation that is applied marks what it solves in the quarantine, in its own savepoint
-// (`docs/contract/platform.md`, "Failed operations").
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -800,25 +797,4 @@ fn refusal_of(error: &DbErr) -> Option<Refusal> {
     let mut refusal = Refusal::root(code);
     refusal.sqlstate = Some(state);
     Some(refusal)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_type_names_its_payload_field_in_camel_case() {
-        for (kind, field) in [
-            ("sale.create", sale::FIELD),
-            ("refund.create", refund::FIELD),
-            ("shift.open", OPEN_FIELD),
-            ("shift.close", CLOSE_FIELD),
-            ("cash_movement.create", MOVEMENT_FIELD),
-            ("staff_lock.report", PAYLOAD_FIELD),
-            ("..é_x", "éX"),
-            ("", ""),
-        ] {
-            assert_eq!(camel_case(kind), field, "{kind}");
-        }
-    }
 }

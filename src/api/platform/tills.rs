@@ -375,7 +375,7 @@ pub(super) async fn list_platform_till_failed_operations(
     find_tenant(&tx, tenant_id).await?;
     must_find(
         &tx,
-        "select 1 from operator_tenant_tills($1) where id = $2",
+        "select 1 where operator_tenant_has_till($1, $2)",
         [tenant_id, device_id],
         ApiError::DeviceNotFound,
     )

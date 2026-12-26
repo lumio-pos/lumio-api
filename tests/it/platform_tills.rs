@@ -9,10 +9,10 @@ use crate::common::{
     Reply, app_with_inbox, assert_error, denied,
     device::{KEY_A, KEY_B, Till},
     fixture::{column, id, ok},
-    platform::{Platform, Staff},
+    platform::Platform,
     platform_shop::{Shop, TENANTS, UNKNOWN},
     query_refused, run, send, sign_up,
-    sync::{bill, cash_id, op, pushed_refund, statuses},
+    sync::{bill, cash_id, flags, op, pushed_refund, statuses},
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -182,8 +182,10 @@ async fn what_cannot_be_read_of_an_operation_is_left_out_and_the_batch_goes_on()
         // The database keeps this one as a text, because jsonb refuses it.
         changed(9, &|o| o["saleCreate"]["orderNote"] = json!("a\u{0}b")),
         changed(10, &|o| o["saleCreate"]["lines"][0]["itemId"] = json!("x")),
+        // Empty words, and one that starts with a letter of two bytes.
+        changed(11, &|o| o["type"] = json!("..é_x")),
     ];
-    assert_eq!(shop.push(&batch).await, ["quarantined"; 10]);
+    assert_eq!(shop.push(&batch).await, ["quarantined"; 11]);
 
     let sale_type = || text("sale.create");
     assert_eq!(
@@ -203,6 +205,7 @@ async fn what_cannot_be_read_of_an_operation_is_left_out_and_the_batch_goes_on()
                 sale_type(),
                 Some(id(4001))
             ),
+            (text("type"), text("..é_x"), None),
         ]
     );
     let is_text: bool = shop
@@ -212,15 +215,15 @@ async fn what_cannot_be_read_of_an_operation_is_left_out_and_the_batch_goes_on()
     assert!(is_text);
 
     // The sale goes through under the id of the first one, so three are solved.
-    assert_eq!(shop.push(&[again(&sale, 11, 1)]).await, ["applied"]);
+    assert_eq!(shop.push(&[again(&sale, 12, 1)]).await, ["applied"]);
     let left: Vec<i64> = sqlx::query_scalar(
         "select sequence from sync_quarantine where solved_at is null order by sequence",
     )
     .fetch_all(&mut shop.f.superuser)
     .await
     .unwrap();
-    assert_eq!(left, [2, 3, 4, 5, 6, 7, 8]);
-    assert_eq!(shop.failed().await.len(), 7);
+    assert_eq!(left, [2, 3, 4, 5, 6, 7, 8, 11]);
+    assert_eq!(shop.failed().await.len(), 8);
 }
 
 #[tokio::test]
@@ -251,6 +254,51 @@ async fn a_clash_and_an_operation_of_an_unknown_enrolment_stay_in_the_list() {
     assert_eq!(failed[0]["outletName"], "Pusat");
     assert_eq!(failed[1]["outletId"], json!(null));
     assert_eq!(failed[1]["outletName"], json!(null));
+}
+
+// The sale is in the list under many ids, and the lock report many times under one.
+#[tokio::test]
+async fn an_applied_operation_marks_at_most_a_thousand_and_the_rest_stay() {
+    let mut shop = Shop::open().await;
+    let sale = shop.one_of_each().await[2].clone();
+    let report = op(&shop.ctx.epoch, 2, 2);
+    shop.push(&[too_new(&again(&sale, 1, 1)), too_new(&report)])
+        .await;
+    shop.f
+        .run(
+            "insert into sync_quarantine
+                 (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
+                  operation, op_type, record_id)
+             select tenant_id, device_id, created_epoch, sequence,
+                 case when record_id is null then op_id else uuidv7() end, code, outlet_id,
+                 '{}', op_type, record_id
+             from sync_quarantine, generate_series(1, 1004)",
+        )
+        .await;
+
+    for (number, left) in [(3, 5), (4, 0)] {
+        let sent = again(&sale, number.into(), number);
+        assert_eq!(shop.push(&[sent]).await, ["applied"]);
+        let open = "select count(*) from sync_quarantine
+                    where solved_at is null and op_type = 'sale.create'";
+        assert_eq!(shop.f.scalar::<i64>(open).await, left);
+    }
+    assert_eq!(shop.push(&[again(&report, 5, 2)]).await, ["applied"]);
+    assert_eq!(shop.failed().await.len(), 5);
+}
+
+#[tokio::test]
+async fn a_refund_that_is_applied_without_its_sale_solves_its_failed_one() {
+    let mut shop = Shop::open().await;
+    let refund = shop.one_of_each().await[3].clone();
+    shop.push(&[too_new(&again(&refund, 1, 1))]).await;
+    assert_eq!(shop.failed().await.len(), 1);
+
+    let sent = [again(&refund, 2, 2)];
+    let reply = shop.f.push(&shop.till, &sent, 0).await;
+    assert_eq!(statuses(&reply), ["applied"]);
+    assert_eq!(flags(&reply), [["unknown_reference"]]);
+    assert!(shop.failed().await.is_empty());
 }
 
 #[tokio::test]
@@ -312,7 +360,7 @@ async fn another_shop_with_the_same_ids_keeps_its_failed_operations() {
         (&shop.tenant, &other.device.device),
         (&other_tenant, &shop.till.device.device),
     ] {
-        till_missing(&read(&shop, &shop.console, &failed_path(tenant, till)).await);
+        till_missing(&read(&shop, &failed_path(tenant, till)).await);
     }
 }
 
@@ -365,7 +413,7 @@ async fn the_pages_hold_every_failed_operation_once_newest_first() {
     let mut found = Vec::new();
     let mut query = "limit=2".to_owned();
     for size in [2, 2, 1] {
-        let reply = read(&shop, &shop.console, &format!("{path}?{query}")).await;
+        let reply = read(&shop, &format!("{path}?{query}")).await;
         let page = column(ok(&reply), "id");
         assert_eq!(page.len(), size);
         found.extend(page.into_iter().map(str::to_owned));
@@ -376,9 +424,9 @@ async fn the_pages_hold_every_failed_operation_once_newest_first() {
     }
     assert_eq!(found, expected);
 
-    let bad = read(&shop, &shop.console, &format!("{path}?cursor=x")).await;
+    let bad = read(&shop, &format!("{path}?cursor=x")).await;
     assert_error(&bad, StatusCode::BAD_REQUEST, "E-100011", "cursor");
-    let bad = read(&shop, &shop.console, &format!("{path}?limit=201")).await;
+    let bad = read(&shop, &format!("{path}?limit=201")).await;
     query_refused(&bad, "limit");
 }
 
@@ -433,15 +481,8 @@ async fn the_tills_show_their_contact_and_lock_and_a_removed_one_is_gone() {
     assert_eq!(tills[1]["state"], "active");
     assert_eq!(tills[1]["failedOperationCount"], 1);
 
-    till_missing(
-        &read(
-            &shop,
-            &shop.console,
-            &failed_path(&shop.tenant, &removed.device.device),
-        )
-        .await,
-    );
-    till_missing(&read(&shop, &shop.console, &failed_path(&shop.tenant, UNKNOWN)).await);
+    till_missing(&read(&shop, &failed_path(&shop.tenant, &removed.device.device)).await);
+    till_missing(&read(&shop, &failed_path(&shop.tenant, UNKNOWN)).await);
     // A read of the state writes no entry.
     assert_eq!(shop.f.count("platform_audit").await, logged);
 }
@@ -506,8 +547,8 @@ async fn a_role_reads_the_tills_with_the_permission_alone_and_not_without_it() {
     );
 }
 
-async fn read(shop: &Shop, who: &Staff, path: &str) -> Reply {
-    send(&shop.f.app, who.get(path)).await
+async fn read(shop: &Shop, path: &str) -> Reply {
+    send(&shop.f.app, shop.console.get(path)).await
 }
 
 fn till_missing(reply: &Reply) {
